@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7C6CF2"/>
+      <stop offset="1" stop-color="#4A3BC8"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9FE8FF"/>
+      <stop offset="1" stop-color="#4FB8F0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- background tile -->
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+
+  <!-- left ear: upright, slight lean -->
+  <g transform="rotate(-14 400 420)">
+    <path d="M400 420 C330 420 318 250 342 175 C362 115 438 115 458 175 C482 250 470 420 400 420 Z" fill="#F4F1FF"/>
+    <path d="M400 400 C362 400 356 270 370 205 C380 165 420 165 430 205 C444 270 438 400 400 400 Z" fill="#FFB3C7"/>
+  </g>
+
+  <!-- right ear: floppy, folds over and droops to the right -->
+  <path d="M600 430 C560 400 566 300 616 258 C666 216 770 214 826 266 C866 304 858 372 824 384 C792 395 770 350 744 336 C718 322 694 340 684 362 C668 400 650 440 600 430 Z" fill="#F4F1FF"/>
+  <path d="M614 398 C594 376 598 312 636 284 C672 258 724 254 748 270 C728 282 704 300 688 326 C670 354 652 404 614 398 Z" fill="#FFB3C7"/>
+
+  <!-- monitor stand -->
+  <path d="M462 742 L562 742 L582 812 L442 812 Z" fill="#2A2350"/>
+  <rect x="372" y="800" width="280" height="40" rx="20" fill="#2A2350"/>
+
+  <!-- monitor body -->
+  <rect x="200" y="396" width="624" height="370" rx="56" fill="#2A2350"/>
+  <!-- screen -->
+  <rect x="236" y="430" width="552" height="292" rx="28" fill="url(#screen)"/>
+  <!-- screen glare -->
+  <path d="M264 458 L420 458 L330 694 L264 694 Z" fill="#FFFFFF" opacity="0.18"/>
+</svg>
