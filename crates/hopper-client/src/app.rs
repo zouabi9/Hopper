@@ -1,0 +1,643 @@
+//! The Hopper client window: a dashboard of your machines and a settings page.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
+};
+use hopper_tailscale::{Device, OsKind};
+use hopper_wake::protocol::HostInfo;
+
+use crate::backend::{Backend, Command, Event, Snapshot};
+use crate::model::{self, Connectable, PathQuality};
+use crate::settings::{Settings, Theme};
+
+const GREEN: Color32 = Color32::from_rgb(0x2f, 0xa8, 0x4f);
+const AMBER: Color32 = Color32::from_rgb(0xd0, 0x8a, 0x1c);
+const RED: Color32 = Color32::from_rgb(0xd0, 0x45, 0x3d);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Machines,
+    Settings,
+}
+
+enum WakeState {
+    Sending,
+    /// The relay sent the packet; waiting for the machine to show up online.
+    Sent { at: Instant },
+    Failed(String),
+}
+
+/// How long to keep saying "waking" before giving up on a machine coming online.
+const WAKE_WAIT: Duration = Duration::from_secs(120);
+
+pub struct HopperApp {
+    demo: bool,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    saved_settings: Settings,
+    save_error: Option<String>,
+    backend: Backend,
+    screen: Screen,
+    tailnet: Option<Result<Snapshot, String>>,
+    last_refresh: Option<Instant>,
+    relay_hosts: Option<Result<Vec<HostInfo>, String>>,
+    relay_asked: Option<String>,
+    wakes: HashMap<String, WakeState>,
+    connect_to: Option<Device>,
+}
+
+impl HopperApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
+        let settings_path = if demo {
+            None
+        } else {
+            Settings::default_path()
+        };
+        let mut settings = settings_path
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        if demo {
+            settings.wake_relay = "mac-mini".into();
+        }
+        apply_theme(&cc.egui_ctx, settings.theme);
+        cc.egui_ctx.global_style_mut(|s| {
+            s.spacing.item_spacing = vec2(8.0, 6.0);
+            s.spacing.button_padding = vec2(10.0, 4.0);
+        });
+        let backend = Backend::spawn(cc.egui_ctx.clone(), demo);
+        let mut app = HopperApp {
+            demo,
+            saved_settings: settings.clone(),
+            settings,
+            settings_path,
+            save_error: None,
+            backend,
+            screen: Screen::Machines,
+            tailnet: None,
+            last_refresh: None,
+            relay_hosts: None,
+            relay_asked: None,
+            wakes: HashMap::new(),
+            connect_to: None,
+        };
+        app.refresh();
+        app.ask_relay_hosts();
+        app
+    }
+
+    fn refresh(&mut self) {
+        self.last_refresh = Some(Instant::now());
+        self.backend.send(Command::Refresh);
+    }
+
+    fn ask_relay_hosts(&mut self) {
+        let relay = self.settings.wake_relay.trim().to_string();
+        self.relay_asked = Some(relay.clone());
+        if relay.is_empty() {
+            self.relay_hosts = None;
+            return;
+        }
+        self.backend.send(Command::ListRelayHosts { relay });
+    }
+
+    fn handle_events(&mut self) {
+        let events: Vec<Event> = self.backend.poll().collect();
+        for ev in events {
+            match ev {
+                Event::Tailnet(r) => {
+                    if let Ok(snap) = &r {
+                        // A machine that came online is done waking.
+                        for d in snap.devices.iter().filter(|d| d.online) {
+                            if matches!(self.wakes.get(&d.stable_id), Some(WakeState::Sent { .. })) {
+                                self.wakes.remove(&d.stable_id);
+                            }
+                        }
+                    }
+                    self.tailnet = Some(r);
+                }
+                Event::RelayHosts(r) => self.relay_hosts = Some(r),
+                Event::Woke { device, result } => {
+                    let state = match result {
+                        Ok(_) => WakeState::Sent { at: Instant::now() },
+                        Err(e) => WakeState::Failed(e),
+                    };
+                    self.wakes.insert(device, state);
+                    // Poll the tailnet sooner so the card flips to online quickly.
+                    self.refresh();
+                }
+            }
+        }
+        self.wakes.retain(|_, w| match w {
+            WakeState::Sent { at } => at.elapsed() < WAKE_WAIT,
+            _ => true,
+        });
+    }
+
+    fn persist_settings(&mut self) {
+        if self.settings == self.saved_settings {
+            return;
+        }
+        if let Some(path) = &self.settings_path {
+            self.save_error = self
+                .settings
+                .save(path)
+                .err()
+                .map(|e| format!("Couldn't save settings to {}: {e}", path.display()));
+        }
+        self.saved_settings = self.settings.clone();
+    }
+
+    fn relay_host_list(&self) -> &[HostInfo] {
+        match &self.relay_hosts {
+            Some(Ok(h)) => h,
+            _ => &[],
+        }
+    }
+
+    // ---- top and bottom bars -------------------------------------------------
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Hopper").heading().strong());
+            ui.add_space(16.0);
+            ui.selectable_value(&mut self.screen, Screen::Machines, "Machines");
+            ui.selectable_value(&mut self.screen, Screen::Settings, "Settings");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button("⟳ Refresh")
+                    .on_hover_text("Re-read the device list from Tailscale")
+                    .clicked()
+                {
+                    self.refresh();
+                    self.ask_relay_hosts();
+                }
+                if self.demo {
+                    ui.label(RichText::new("DEMO DATA").small().color(AMBER));
+                }
+            });
+        });
+    }
+
+    fn status_bar(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            match &self.tailnet {
+                None => {
+                    ui.spinner();
+                    ui.label("Looking for Tailscale…");
+                }
+                Some(Err(_)) => {
+                    dot(ui, RED);
+                    ui.label("Tailscale not reachable");
+                }
+                Some(Ok(s)) => {
+                    let ok = s.backend_state == "Running";
+                    dot(ui, if ok { GREEN } else { AMBER });
+                    let mut text = format!("Tailscale {}", s.backend_state.to_lowercase());
+                    if !s.tailnet.is_empty() {
+                        text += &format!(" · {}", s.tailnet);
+                    }
+                    if let Some(me) = s.devices.iter().find(|d| d.is_self) {
+                        text += &format!(" · this is {}", me.name);
+                    }
+                    ui.label(text);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .small()
+                        .weak(),
+                );
+            });
+        });
+    }
+
+    // ---- machines ------------------------------------------------------------
+
+    fn machines(&mut self, ui: &mut Ui) {
+        let snap = match &self.tailnet {
+            None => {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    ui.label("Reading your tailnet…");
+                });
+                return;
+            }
+            Some(Err(e)) => {
+                banner(
+                    ui,
+                    RED,
+                    "Can't reach Tailscale",
+                    &format!(
+                        "{e}\n\nHopper finds your machines through Tailscale. Make sure the \
+                         Tailscale app is installed, running and signed in, then press Refresh."
+                    ),
+                );
+                return;
+            }
+            Some(Ok(s)) => s.clone(),
+        };
+
+        if snap.backend_state != "Running" {
+            let hint = match snap.backend_state.as_str() {
+                "NeedsLogin" => "Sign in to Tailscale to see your machines.",
+                "Stopped" => "Tailscale is turned off. Turn it on in the Tailscale app.",
+                "NeedsMachineAuth" => "This machine is waiting for approval in the Tailscale admin console.",
+                _ => "Tailscale is starting up.",
+            };
+            banner(ui, AMBER, &format!("Tailscale is {}", snap.backend_state), hint);
+        }
+        for h in &snap.health {
+            banner(ui, AMBER, "Tailscale warning", h);
+        }
+        if let Some(Err(e)) = &self.relay_hosts {
+            banner(
+                ui,
+                AMBER,
+                "Wake relay not reachable",
+                &format!("{e}\nWake buttons are hidden until it answers. Check it in Settings."),
+            );
+        }
+
+        let list = model::visible_devices(&snap.devices, self.settings.show_all_devices);
+        if list.is_empty() {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No machines to connect to yet").heading());
+                ui.label(
+                    "Install Hopper and Tailscale on your Windows PC or Mac, sign in to the \
+                     same Tailscale account, and they show up here.",
+                );
+                ui.checkbox(&mut self.settings.show_all_devices, "Show every tailnet device");
+            });
+            return;
+        }
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for d in &list {
+                    self.device_card(ui, d, now);
+                    ui.add_space(8.0);
+                }
+            });
+    }
+
+    fn device_card(&mut self, ui: &mut Ui, d: &Device, now: i64) {
+        let wake_name = model::wake_name(d, self.relay_host_list(), &self.settings.wake_names);
+        let visuals = ui.visuals().clone();
+        Frame::new()
+            .fill(visuals.faint_bg_color)
+            .stroke(Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(os_glyph(d.os)).size(26.0));
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            dot(ui, if d.online { GREEN } else { Color32::GRAY });
+                            ui.label(RichText::new(&d.name).size(17.0).strong());
+                            if d.is_self {
+                                pill(ui, "this machine", visuals.weak_text_color());
+                            }
+                            if !d.owned_by_me {
+                                pill(ui, "not yours", AMBER);
+                            }
+                        });
+                        let ip = d.connect_ip().map(|ip| ip.to_string()).unwrap_or_default();
+                        ui.label(
+                            RichText::new(format!("{} · {ip}", model::os_label(d.os)))
+                                .color(visuals.weak_text_color()),
+                        );
+                        ui.horizontal(|ui| {
+                            if d.online {
+                                let (q, label, tip) = model::path_label(&d.path);
+                                let color = match q {
+                                    PathQuality::Direct => GREEN,
+                                    PathQuality::Relayed => AMBER,
+                                    PathQuality::Unknown => visuals.weak_text_color(),
+                                };
+                                pill(ui, &label, color).on_hover_text(tip);
+                            } else {
+                                let seen = d
+                                    .last_seen
+                                    .as_deref()
+                                    .map(|t| format!("Offline · last seen {}", model::ago(t, now)))
+                                    .unwrap_or_else(|| "Offline".into());
+                                ui.label(RichText::new(seen).color(visuals.weak_text_color()));
+                            }
+                            self.wake_status(ui, d);
+                        });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let connect = model::connectable(d);
+                        let btn = egui::Button::new(RichText::new("Connect").strong())
+                            .min_size(vec2(96.0, 30.0));
+                        let resp = ui.add_enabled(connect == Connectable::Yes, btn);
+                        let resp = match connect {
+                            Connectable::No(why) => resp.on_disabled_hover_text(why),
+                            Connectable::Yes => resp.on_hover_text(format!("Open {}", d.dns_name)),
+                        };
+                        if resp.clicked() {
+                            self.connect_to = Some(d.clone());
+                        }
+                        if let Some(host) = wake_name.filter(|_| !d.is_self && !d.online) {
+                            let busy = matches!(self.wakes.get(&d.stable_id), Some(WakeState::Sending));
+                            let resp = ui
+                                .add_enabled(!busy, egui::Button::new("⏻ Wake").min_size(vec2(80.0, 30.0)))
+                                .on_hover_text(format!(
+                                    "Ask the wake relay at {} to send a Wake-on-LAN packet to \"{host}\"",
+                                    self.settings.wake_relay
+                                ));
+                            if resp.clicked() {
+                                self.wakes.insert(d.stable_id.clone(), WakeState::Sending);
+                                self.backend.send(Command::Wake {
+                                    device: d.stable_id.clone(),
+                                    host,
+                                    relay: self.settings.wake_relay.clone(),
+                                });
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn wake_status(&self, ui: &mut Ui, d: &Device) {
+        match self.wakes.get(&d.stable_id) {
+            Some(WakeState::Sending) => {
+                ui.spinner();
+                ui.label("Sending wake…");
+            }
+            Some(WakeState::Sent { at }) if !d.online => {
+                ui.spinner();
+                ui.label(format!("Waking… {}s", at.elapsed().as_secs()));
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
+            Some(WakeState::Failed(e)) => {
+                ui.label(RichText::new("Wake failed").color(RED)).on_hover_text(e);
+            }
+            _ => {}
+        }
+    }
+
+    fn connect_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.connect_to else { return };
+        let ip = d.connect_ip().map(|ip| ip.to_string()).unwrap_or_default();
+        let resp = egui::Modal::new(egui::Id::unique("connect")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(format!("Connect to {}", d.name));
+            ui.add_space(6.0);
+            ui.label(
+                "Streaming isn't built yet. It arrives with milestone M1, and this button \
+                 will then open a session window here.",
+            );
+            ui.add_space(6.0);
+            egui::Grid::new("connect-info").num_columns(2).show(ui, |ui| {
+                ui.label("Address");
+                ui.monospace(&ip);
+                ui.end_row();
+                ui.label("Name");
+                ui.monospace(&d.dns_name);
+                ui.end_row();
+                ui.label("Path");
+                ui.label(model::path_label(&d.path).2);
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.button("Close").clicked())
+                .inner
+        });
+        if resp.inner || resp.should_close() {
+            self.connect_to = None;
+        }
+    }
+
+    // ---- settings ------------------------------------------------------------
+
+    fn settings_page(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(640.0);
+
+            section(ui, "Wake relay");
+            ui.label(
+                RichText::new(
+                    "The always-on machine that sends Wake-on-LAN packets for you (the Mac mini). \
+                     Use its Tailscale name or IP; the port defaults to 9009.",
+                )
+                .color(ui.visuals().weak_text_color()),
+            );
+            ui.horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.wake_relay)
+                        .hint_text("mac-mini")
+                        .desired_width(260.0),
+                );
+                let check = ui.button("Check").clicked();
+                if check || (edit.lost_focus() && self.relay_asked.as_deref() != Some(self.settings.wake_relay.trim())) {
+                    self.relay_hosts = None;
+                    self.ask_relay_hosts();
+                }
+            });
+            match (&self.relay_hosts, self.settings.wake_relay.trim().is_empty()) {
+                (_, true) => {
+                    ui.label("No relay set: Wake buttons are hidden.");
+                }
+                (None, false) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Asking the relay…");
+                    });
+                }
+                (Some(Ok(hosts)), false) => {
+                    ui.horizontal(|ui| {
+                        dot(ui, GREEN);
+                        ui.label(format!("Relay answered. It can wake {} machine(s).", hosts.len()));
+                    });
+                }
+                (Some(Err(e)), false) => {
+                    ui.horizontal(|ui| {
+                        dot(ui, RED);
+                        ui.label(e);
+                    });
+                }
+            }
+
+            self.wake_mapping(ui);
+
+            section(ui, "Machines list");
+            ui.checkbox(
+                &mut self.settings.show_all_devices,
+                "Show every tailnet device (phones, this machine, shared and tagged nodes)",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Refresh every");
+                ui.add(egui::Slider::new(&mut self.settings.refresh_secs, 2..=60).suffix(" s"));
+            });
+
+            section(ui, "Appearance");
+            ui.horizontal(|ui| {
+                let before = self.settings.theme;
+                ui.selectable_value(&mut self.settings.theme, Theme::System, "System");
+                ui.selectable_value(&mut self.settings.theme, Theme::Light, "Light");
+                ui.selectable_value(&mut self.settings.theme, Theme::Dark, "Dark");
+                if self.settings.theme != before {
+                    apply_theme(ui.ctx(), self.settings.theme);
+                }
+            });
+
+            ui.add_space(16.0);
+            if let Some(e) = &self.save_error {
+                ui.colored_label(RED, e);
+            } else if let Some(p) = &self.settings_path {
+                ui.label(
+                    RichText::new(format!("Saved automatically to {}", p.display()))
+                        .small()
+                        .weak(),
+                );
+            } else {
+                ui.label(RichText::new("Demo mode: settings aren't saved.").small().weak());
+            }
+        });
+    }
+
+    fn wake_mapping(&mut self, ui: &mut Ui) {
+        let Some(Ok(hosts)) = &self.relay_hosts else { return };
+        let Some(Ok(snap)) = &self.tailnet else { return };
+        let hosts = hosts.clone();
+        let devices: Vec<Device> = snap
+            .devices
+            .iter()
+            .filter(|d| !d.is_self && d.owned_by_me && d.os.can_host())
+            .cloned()
+            .collect();
+        if devices.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.label("Which relay entry wakes each machine:");
+        egui::Grid::new("wake-map").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
+            for d in &devices {
+                ui.label(&d.name);
+                let auto = model::wake_name(d, &hosts, &Default::default());
+                let auto_text = match &auto {
+                    Some(n) => format!("Automatic ({n})"),
+                    None => "Not set".to_string(),
+                };
+                let current = self.settings.wake_names.get(&d.stable_id).cloned();
+                egui::ComboBox::from_id_salt(("wake", &d.stable_id))
+                    .width(220.0)
+                    .selected_text(current.clone().unwrap_or_else(|| auto_text.clone()))
+                    .show_ui(ui, |ui| {
+                        let mut choice = current.clone();
+                        ui.selectable_value(&mut choice, None, auto_text);
+                        for h in &hosts {
+                            let text = match &h.note {
+                                Some(n) => format!("{} ({n})", h.name),
+                                None => h.name.clone(),
+                            };
+                            ui.selectable_value(&mut choice, Some(h.name.clone()), text);
+                        }
+                        if choice != current {
+                            match choice {
+                                Some(n) => self.settings.wake_names.insert(d.stable_id.clone(), n),
+                                None => self.settings.wake_names.remove(&d.stable_id),
+                            };
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+    }
+}
+
+impl eframe::App for HopperApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.handle_events();
+
+        let interval = self.settings.refresh_interval();
+        if self.last_refresh.is_none_or(|t| t.elapsed() >= interval) {
+            self.refresh();
+        }
+        ui.ctx().request_repaint_after(interval);
+
+        egui::Panel::top("top")
+            .frame(Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(8, 8)))
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status")
+            .frame(Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(10, 5)))
+            .show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::default_margins()
+            .frame(Frame::central_panel(ui.style()).inner_margin(Margin::same(14)))
+            .show(ui, |ui| match self.screen {
+                Screen::Machines => self.machines(ui),
+                Screen::Settings => self.settings_page(ui),
+            });
+        let ctx = ui.ctx().clone();
+        self.connect_dialog(&ctx);
+        self.persist_settings();
+    }
+}
+
+fn apply_theme(ctx: &egui::Context, theme: Theme) {
+    ctx.set_theme(match theme {
+        Theme::System => egui::ThemePreference::System,
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    });
+}
+
+fn os_glyph(os: OsKind) -> &'static str {
+    match os {
+        OsKind::Windows | OsKind::Linux | OsKind::Other => "🖥",
+        OsKind::MacOs => "💻",
+        OsKind::Ios | OsKind::Android => "📱",
+    }
+}
+
+fn dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
+}
+
+fn pill(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    Frame::new()
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(7, 1))
+        .show(ui, |ui| ui.label(RichText::new(text).small().color(color)))
+        .response
+}
+
+fn banner(ui: &mut Ui, color: Color32, title: &str, body: &str) {
+    Frame::new()
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong().color(color));
+            ui.label(body);
+        });
+    ui.add_space(8.0);
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(14.0);
+    ui.label(RichText::new(title).size(16.0).strong());
+    ui.separator();
+}

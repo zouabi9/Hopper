@@ -8,6 +8,8 @@ Hopper is a background **host** on each computer plus a desktop **client** that 
 
 M0 (capture and encode spike). See [docs/plan.md](docs/plan.md) for the spec and build plan, and [docs/m0-spike.md](docs/m0-spike.md) to run the spike.
 
+The client app (machine list, remote wake, settings) runs today: `cargo run -p hopper-client` (add `-- --demo` for sample data). See [docs/client-gui.md](docs/client-gui.md).
+
 ## How it works
 
 ```
@@ -51,10 +53,11 @@ hopper/
     hopper-proto/    # wire messages shared by host and client
     hopper-host/     # capture, encode, input injection, service, wake relay
       examples/m0_capture.rs   # M0 spike
-    hopper-client/   # UI, decode, render, input capture
+    hopper-client/   # `hopper` app: egui UI (machines, wake, settings); later decode, render, input
   docs/
     plan.md          # spec and build plan
     m0-spike.md      # how to run M0 and where to record results
+    client-gui.md    # the client app and why egui
 ```
 
 ## Build
