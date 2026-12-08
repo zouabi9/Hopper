@@ -20,7 +20,7 @@ Client (Windows/macOS)  ── QUIC over Tailscale (WireGuard, direct or DERP) �
 
 - **Network and auth:** every machine is on the same tailnet. The host listens only on its Tailscale address and checks each connection with Tailscale's `WhoIs`.
 - **Discovery:** the client lists machines from the local Tailscale API.
-- **Remote wake:** an always-on device on the home LAN (Pi, NAS, router) runs a small wake relay that sends Wake-on-LAN packets on request.
+- **Remote wake:** an always-on device on the home LAN (Pi, NAS, router) runs a small wake relay that sends Wake-on-LAN packets on request. See [crates/hopper-wake](crates/hopper-wake/README.md).
 
 ## Planned stack
 

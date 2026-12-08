@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hopper wake relay as a macOS LaunchAgent: starts at login, restarts if it exits.
+  Install (see README): replace __HOME__ with your home folder and copy to ~/Library/LaunchAgents/.
+  It is an agent, not a system daemon, because the Tailscale app only runs while you're logged in.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.hopper.wake-relay</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/hopper-wake-relay</string>
+    <string>--config</string>
+    <string>__HOME__/.config/hopper/wake-relay.toml</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Wait between restarts, e.g. while Tailscale is still starting after login. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/hopper-wake-relay.log</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/hopper-wake-relay.log</string>
+</dict>
+</plist>
