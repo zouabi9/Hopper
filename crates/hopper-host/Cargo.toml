@@ -13,4 +13,13 @@ hopper-proto.workspace = true
 windows-capture = "2.0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-screencapturekit = "12.0.1"
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-video-toolbox = "0.3"
+objc2-screen-capture-kit = "0.3"
