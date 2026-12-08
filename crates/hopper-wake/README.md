@@ -14,8 +14,9 @@ laptop (anywhere)  --tailnet-->  relay (home LAN, always on)  --LAN broadcast-->
 hopper-wake wake pc               whois check, then magic packet                  wakes, rejoins tailnet
 ```
 
-It is a standalone crate for now. When the Hopper workspace lands it can join as a member
-unchanged, and the client's Wake button will speak the same protocol.
+It is a member of the Hopper workspace, and the client's Wake button will speak the same
+protocol. To build only this crate: `cargo build --release -p hopper-wake` from the repo root
+(binaries land in `target/release/`).
 
 ## Use
 
@@ -58,8 +59,8 @@ the machines to wake, ideally on Ethernet. The current plan is the **Mac mini**;
 3. **Build and install** (needs Rust from [rustup.rs](https://rustup.rs)):
 
    ```sh
-   git clone https://github.com/zouabi9/hopper && cd hopper/crates/hopper-wake
-   cargo build --release
+   git clone https://github.com/zouabi9/hopper && cd hopper
+   cargo build --release -p hopper-wake
    sudo mkdir -p /usr/local/bin && sudo cp target/release/hopper-wake-relay target/release/hopper-wake /usr/local/bin/
    ```
 
@@ -67,7 +68,7 @@ the machines to wake, ideally on Ethernet. The current plan is the **Mac mini**;
 
    ```sh
    mkdir -p ~/.config/hopper
-   cp contrib/relay.example.toml ~/.config/hopper/wake-relay.toml
+   cp crates/hopper-wake/contrib/relay.example.toml ~/.config/hopper/wake-relay.toml
    open -e ~/.config/hopper/wake-relay.toml   # set broadcast, source, and the PC's MAC
    hopper-wake-relay --config ~/.config/hopper/wake-relay.toml --check
    ```
@@ -80,7 +81,7 @@ the machines to wake, ideally on Ethernet. The current plan is the **Mac mini**;
 5. **Start at login:**
 
    ```sh
-   sed "s|__HOME__|$HOME|g" contrib/com.hopper.wake-relay.plist > ~/Library/LaunchAgents/com.hopper.wake-relay.plist
+   sed "s|__HOME__|$HOME|g" crates/hopper-wake/contrib/com.hopper.wake-relay.plist > ~/Library/LaunchAgents/com.hopper.wake-relay.plist
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hopper.wake-relay.plist
    tail -f ~/Library/Logs/hopper-wake-relay.log   # every request is logged with caller and result
    ```
@@ -97,13 +98,13 @@ Build on the device (a Pi 4/5 takes a few minutes) or cross-compile with
 OS, `armv7-unknown-linux-gnueabihf` for 32-bit):
 
 ```sh
-cargo build --release
+cargo build --release -p hopper-wake    # from the repo root
 sudo install target/release/hopper-wake-relay /usr/local/bin/
 sudo mkdir -p /etc/hopper
-sudo cp contrib/relay.example.toml /etc/hopper/wake-relay.toml   # then add each machine's MAC
+sudo cp crates/hopper-wake/contrib/relay.example.toml /etc/hopper/wake-relay.toml   # then add each machine's MAC
 hopper-wake-relay --config /etc/hopper/wake-relay.toml --check
 
-sudo cp contrib/hopper-wake-relay.service /etc/systemd/system/
+sudo cp crates/hopper-wake/contrib/hopper-wake-relay.service /etc/systemd/system/
 sudo systemctl enable --now hopper-wake-relay
 journalctl -u hopper-wake-relay -f
 ```
