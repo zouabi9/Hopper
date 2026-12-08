@@ -34,9 +34,33 @@ cargo run --release -p hopper-host --example m0_capture -- 10 hevc
 Play a 60 fps video or drag a window around while it runs: capture only produces frames when the screen changes.
 
 - **Windows** prints average fps, frame interval and encoder-submit time percentiles, and writes `m0_capture.mp4`. Open it to check quality.
-- **macOS** prints capture fps and frame intervals (encode comes next). The first run asks for Screen Recording permission in System Settings > Privacy & Security; grant it to your terminal and run again.
+- **macOS** prints average fps, frame interval, encoder-submit time and full encode latency (submit until the encoded frame comes back), and writes `m0_capture.h264` or `m0_capture.hevc`. See "Running on the Mac" below.
 
 Pass: about 60 fps average, p95 frame interval under ~20 ms, encoder submit p95 well under 16 ms.
+
+## Running on the Mac
+
+Needs macOS 14 or newer (both the Mac mini and the MacBook Air qualify) and Apple Silicon for the hardware encoder.
+
+1. Install the Xcode command line tools if you haven't: `xcode-select --install`.
+2. Install Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then open a new terminal.
+3. Get the code and run it:
+   ```
+   git clone https://github.com/zouabi9/Hopper && cd Hopper
+   cargo run --release -p hopper-host --example m0_capture -- 10 h264
+   ```
+   Until the spike is merged to `main`, run `git checkout <branch>` right after cloning, with the branch named in the pull request.
+4. The first run stops with "Screen Recording permission is missing" and macOS shows a prompt. Open System Settings > Privacy & Security > Screen & System Audio Recording, turn on your terminal app (Terminal, iTerm, Ghostty...), then **quit and reopen the terminal** and run the command again. macOS only applies the permission to a fresh process.
+5. While it runs, play a 60 fps video full screen or drag a window around. Capture only delivers frames when something changes.
+6. Run it once more with `hevc` in place of `h264`.
+7. Check the output: `ffplay m0_capture.h264` (from `brew install ffmpeg`), or open it in VLC or IINA. QuickTime does not open raw `.h264` files; to get an `.mp4` it can play, run `ffmpeg -framerate 60 -i m0_capture.h264 -c copy m0_capture.mp4`.
+
+What to look for:
+- `encoder: VideoToolbox hardware, low-latency rate control on`. If it says off, or prints warnings, paste them into the results table.
+- An error mentioning `-12908` means VideoToolbox found no hardware encoder for the settings. Paste the full output.
+- `encode latency` p95 is the number that matters most for remote desktop; a few milliseconds is what Apple Silicon should manage at 1440p60.
+
+Troubleshooting: if it prints the permission error even after you allowed it, remove the terminal from the list with the minus button, add it back, and restart the terminal.
 
 ## Optional: FFmpeg cross-check
 
@@ -52,8 +76,10 @@ ffmpeg -f avfoundation -framerate 60 -i "1" -c:v hevc_videotoolbox -realtime 1 -
 
 ## Paste results here
 
-| Machine | Codec | Avg fps | Interval p95 | Encode p95 | Notes |
+| Machine | Codec | Avg fps | Interval p95 | Encode p95 (submit / latency on Mac) | Notes |
 | --- | --- | --- | --- | --- | --- |
 | PC | H.264 | | | | |
 | PC | HEVC | | | | |
-| Mac mini M6 | capture | | | n/a | |
+| Mac mini M6 | H.264 | | | | |
+| Mac mini M6 | HEVC | | | | |
+| MacBook Air M2 | H.264 | | | | |
