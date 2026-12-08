@@ -147,15 +147,30 @@ impl Display {
         show_cursor: bool,
         on_frame: FrameHandler,
     ) -> Result<Capture, Error> {
+        self.start_scaled(self.width, self.height, fps, show_cursor, on_frame)
+    }
+
+    /// Like [`start`](Self::start), with ScreenCaptureKit scaling frames to
+    /// `width`x`height` on the GPU. Keep the display's aspect ratio.
+    pub fn start_scaled(
+        &self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        show_cursor: bool,
+        on_frame: FrameHandler,
+    ) -> Result<Capture, Error> {
         let config = unsafe { SCStreamConfiguration::new() };
         unsafe {
-            config.setWidth(self.width as usize);
-            config.setHeight(self.height as usize);
+            config.setWidth(width as usize);
+            config.setHeight(height as usize);
             config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
             config.setMinimumFrameInterval(CMTime::new(1, fps as i32));
             config.setShowsCursor(show_cursor);
-            // Small queue: we want the newest frame, not a backlog.
-            config.setQueueDepth(3);
+            // Small queue: we want the newest frame, not a backlog. One more
+            // than the minimum, since a streaming host holds on to the last
+            // frame to re-encode it as a keyframe when the screen is idle.
+            config.setQueueDepth(4);
         }
 
         let stream = unsafe {

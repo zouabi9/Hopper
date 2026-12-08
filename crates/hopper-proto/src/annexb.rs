@@ -1,6 +1,6 @@
-//! Conversion from the length-prefixed NAL units that VideoToolbox (and most
-//! Apple APIs) produce ("AVCC"/"HVCC" layout) to the Annex B byte stream that
-//! raw `.h264`/`.hevc` files, ffplay and most network decoders expect.
+//! H.264/HEVC bitstream helpers. Hopper sends Annex B (start codes) on the
+//! wire; VideoToolbox produces and consumes length-prefixed NAL units
+//! ("AVCC"/"HVCC" layout), so both directions are here.
 //!
 //! Pure Rust so it is tested on every OS, not just macOS.
 
@@ -122,6 +122,51 @@ pub fn contains_keyframe(codec: NalCodec, src: &[u8], nal_length_size: usize) ->
     false
 }
 
+/// The NAL units of an Annex B buffer, without their start codes. Accepts
+/// 3- and 4-byte start codes.
+pub fn annexb_nals(src: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= src.len() {
+        if src[i] == 0 && src[i + 1] == 0 && src[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(starts.len());
+    for (k, &start) in starts.iter().enumerate() {
+        let mut end = starts.get(k + 1).map(|next| next - 3).unwrap_or(src.len());
+        // A 4-byte start code (or trailing zeros) leaves a zero before the next one.
+        while end > start && k + 1 < starts.len() && src[end - 1] == 0 {
+            end -= 1;
+        }
+        if end > start {
+            out.push(&src[start..end]);
+        }
+    }
+    out
+}
+
+/// True if an Annex B buffer contains a keyframe NAL unit.
+pub fn annexb_has_keyframe(codec: NalCodec, src: &[u8]) -> bool {
+    annexb_nals(src)
+        .into_iter()
+        .any(|nal| nal_type(codec, nal).is_some_and(|t| is_keyframe_nal(codec, t)))
+}
+
+/// Appends each NAL unit of an Annex B buffer to `out` with a 4-byte
+/// big-endian length in front, the layout VideoToolbox decodes.
+pub fn annexb_to_length_prefixed(src: &[u8], out: &mut Vec<u8>) -> usize {
+    let nals = annexb_nals(src);
+    for nal in &nals {
+        out.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+        out.extend_from_slice(nal);
+    }
+    nals.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +217,35 @@ mod tests {
             &[0, 0, 0, 2, 0x02, 0x01],
             4
         ));
+    }
+
+    #[test]
+    fn splits_annexb() {
+        let src = [
+            0, 0, 0, 1, 0x67, 0xAA, 0, 0, 1, 0x68, 0xBB, 0, 0, 0, 1, 0x65, 0, 0, 0x03, 1,
+        ];
+        let nals = annexb_nals(&src);
+        assert_eq!(
+            nals,
+            vec![
+                &[0x67, 0xAA][..],
+                &[0x68, 0xBB][..],
+                &[0x65, 0, 0, 0x03, 1][..]
+            ]
+        );
+        assert!(annexb_has_keyframe(NalCodec::H264, &src));
+        assert!(!annexb_has_keyframe(NalCodec::H264, &[0, 0, 1, 0x41, 1]));
+        assert!(annexb_nals(&[1, 2, 3]).is_empty());
+    }
+
+    #[test]
+    fn annexb_round_trip() {
+        let src = [0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x65, 0x01, 0x02];
+        let mut lp = Vec::new();
+        assert_eq!(annexb_to_length_prefixed(&src, &mut lp), 2);
+        assert_eq!(lp, [0, 0, 0, 2, 0x67, 0xAA, 0, 0, 0, 3, 0x65, 0x01, 0x02]);
+        let mut back = Vec::new();
+        length_prefixed_to_annexb(&lp, 4, &mut back).unwrap();
+        assert_eq!(back, src);
     }
 }
