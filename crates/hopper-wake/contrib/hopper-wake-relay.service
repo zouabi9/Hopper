@@ -1,0 +1,21 @@
+[Unit]
+Description=Hopper wake relay (Wake-on-LAN over Tailscale)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+ExecStart=/usr/local/bin/hopper-wake-relay --config /etc/hopper/wake-relay.toml
+Restart=always
+RestartSec=5
+# Runs as a throwaway unprivileged user. It only needs to bind a port above 1024,
+# send UDP broadcasts, and run `tailscale status` / `tailscale whois` (read-only).
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
