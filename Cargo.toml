@@ -4,6 +4,7 @@ members = [
     "crates/hopper-proto",
     "crates/hopper-host",
     "crates/hopper-client",
+    "crates/hopper-tailscale",
     "crates/hopper-wake",
 ]
 

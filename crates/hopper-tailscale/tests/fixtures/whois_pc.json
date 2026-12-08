@@ -1,0 +1,25 @@
+{
+  "Node": {
+    "ID": 123456,
+    "StableID": "nPCwindows",
+    "Name": "gaming-pc.tail1234.ts.net.",
+    "User": 1001,
+    "Key": "nodekey:bbbb",
+    "KeyExpiry": "2027-06-01T10:00:00Z",
+    "Machine": "mkey:1111",
+    "DiscoKey": "discokey:2222",
+    "Addresses": ["100.101.1.11/32", "fd7a:115c:a1e0::a02/128"],
+    "AllowedIPs": ["100.101.1.11/32", "fd7a:115c:a1e0::a02/128"],
+    "Endpoints": ["192.168.1.30:41641"],
+    "HomeDERP": 4,
+    "Hostinfo": {"OS": "windows", "OSVersion": "10.0.19045.5131", "Hostname": "DESKTOP-5800X3D"},
+    "Created": "2026-12-01T10:00:00Z",
+    "Cap": 120,
+    "Online": true,
+    "MachineAuthorized": true,
+    "ComputedName": "gaming-pc",
+    "ComputedNameWithHost": "gaming-pc"
+  },
+  "UserProfile": {"ID": 1001, "LoginName": "muhammed@example.com", "DisplayName": "Muhammed", "ProfilePicURL": ""},
+  "CapMap": {}
+}
