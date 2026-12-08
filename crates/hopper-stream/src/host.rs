@@ -1,0 +1,392 @@
+//! Host side: accept sessions, check who is connecting, and stream frames
+//! from a [`Source`] to the client.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hopper_proto::{
+    ClientMessage, Codec, Hello, HostMessage, HostStats, PROTOCOL_VERSION, Welcome,
+};
+use quinn::{Connection, Endpoint, SendDatagramError};
+use tokio::sync::mpsc;
+
+use crate::fragment::fragment;
+use crate::{Error, clock, close, framing};
+
+/// Decides whether a remote address may open a session. `Ok` carries a name
+/// for logs (e.g. `you@example.com on macbook-air`), `Err` the reason.
+pub trait Authorize: Send + Sync + 'static {
+    fn authorize(
+        &self,
+        remote: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + '_>>;
+}
+
+/// Lets everyone in. Only for tests and `--allow-any` debugging.
+pub struct AllowAll;
+
+impl Authorize for AllowAll {
+    fn authorize(
+        &self,
+        remote: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + '_>> {
+        Box::pin(async move { Ok(format!("{remote} (unchecked)")) })
+    }
+}
+
+/// What a source reports once capture and encode are running.
+pub struct Started {
+    pub codec: Codec,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Shown in the client's stats overlay.
+    pub encoder: String,
+    /// Dropped (on a blocking thread) when the session ends; stops capture.
+    pub guard: Box<dyn Send>,
+}
+
+/// Produces encoded video for a session: capture + encoder, or a test
+/// pattern. `start` runs on a blocking thread and may take a while.
+pub trait Source: Send + Sync + 'static {
+    fn start(&self, hello: &Hello, sink: FrameSink) -> Result<Started, String>;
+}
+
+/// One encoded frame handed to [`FrameSink::send`].
+pub struct VideoFrame<'a> {
+    /// Annex B, with parameter sets in front of every keyframe.
+    pub data: &'a [u8],
+    pub keyframe: bool,
+    /// [`clock::now_us`] when the frame was captured.
+    pub capture_time_us: u64,
+    /// Capture-to-encoded time, for the stats overlay.
+    pub encode_time: Duration,
+}
+
+#[derive(Default)]
+struct Window {
+    frames: u32,
+    bytes: u64,
+    keyframes: u32,
+    encode_us: u64,
+    started: Option<Instant>,
+}
+
+struct SinkInner {
+    conn: Connection,
+    next_frame: AtomicU32,
+    keyframe_wanted: AtomicBool,
+    closed: AtomicBool,
+    window: Mutex<Window>,
+}
+
+/// Where a source sends encoded frames. Cheap to clone and safe to call from
+/// any thread (encoder callbacks included); it sends datagrams directly.
+#[derive(Clone)]
+pub struct FrameSink(Arc<SinkInner>);
+
+impl FrameSink {
+    pub fn new(conn: Connection) -> Self {
+        FrameSink(Arc::new(SinkInner {
+            conn,
+            next_frame: AtomicU32::new(0),
+            // The first frame of a session has to be a keyframe.
+            keyframe_wanted: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
+            window: Mutex::new(Window::default()),
+        }))
+    }
+
+    /// True once per keyframe request: the source should make its next
+    /// frame a keyframe. Requests come from the client after loss, from the
+    /// start of the session, and from frames this sink had to skip.
+    pub fn take_keyframe_request(&self) -> bool {
+        self.0.keyframe_wanted.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn request_keyframe(&self) {
+        self.0.keyframe_wanted.store(true, Ordering::Release);
+    }
+
+    /// The session is over; the source can stop.
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+
+    fn mark_closed(&self) {
+        self.0.closed.store(true, Ordering::Release);
+    }
+
+    /// Fragments the frame and queues its datagrams. Returns false once the
+    /// session is closed.
+    ///
+    /// If the network is backed up and a non-keyframe doesn't fit in the
+    /// send buffer, the frame is skipped (its id is still used, so the client
+    /// sees the gap) and the next frame is requested as a keyframe. Queueing
+    /// it would only add latency.
+    pub fn send(&self, frame: VideoFrame<'_>) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let conn = &self.0.conn;
+        if let Some(reason) = conn.close_reason() {
+            log::debug!("frame not sent, connection closed: {reason}");
+            self.mark_closed();
+            return false;
+        }
+        let Some(max) = conn.max_datagram_size() else {
+            log::error!("the client does not accept QUIC datagrams");
+            self.mark_closed();
+            return false;
+        };
+        let id = self.0.next_frame.fetch_add(1, Ordering::Relaxed);
+        let dgrams = match fragment(id, frame.keyframe, frame.capture_time_us, frame.data, max) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("frame {id} skipped: {e}");
+                self.request_keyframe();
+                return true;
+            }
+        };
+        let total: usize = dgrams.iter().map(|d| d.len()).sum();
+        if !frame.keyframe && total > conn.datagram_send_buffer_space() {
+            log::debug!("frame {id} skipped: send buffer full");
+            self.request_keyframe();
+            return true;
+        }
+        for d in dgrams {
+            match conn.send_datagram(d) {
+                Ok(()) => {}
+                Err(SendDatagramError::ConnectionLost(_)) => {
+                    self.mark_closed();
+                    return false;
+                }
+                Err(e) => {
+                    log::warn!("frame {id}: {e}");
+                    self.request_keyframe();
+                    break;
+                }
+            }
+        }
+        let mut w = self.0.window.lock().expect("sink stats lock");
+        w.started.get_or_insert_with(Instant::now);
+        w.frames += 1;
+        w.bytes += frame.data.len() as u64;
+        w.keyframes += frame.keyframe as u32;
+        w.encode_us += frame.encode_time.as_micros() as u64;
+        true
+    }
+
+    /// Numbers since the last call, for [`HostMessage::Stats`].
+    fn take_stats(&self) -> HostStats {
+        let mut w = self.0.window.lock().expect("sink stats lock");
+        let window = std::mem::take(&mut *w);
+        w.started = Some(Instant::now());
+        let secs = window
+            .started
+            .map(|s| s.elapsed().as_secs_f32())
+            .filter(|s| *s > 0.0)
+            .unwrap_or(1.0);
+        HostStats {
+            fps: window.frames as f32 / secs,
+            bitrate_bps: (window.bytes as f32 * 8.0 / secs) as u32,
+            encode_ms: if window.frames > 0 {
+                window.encode_us as f32 / window.frames as f32 / 1000.0
+            } else {
+                0.0
+            },
+            keyframes: window.keyframes,
+        }
+    }
+}
+
+/// Accepts sessions on `endpoint` until it is closed. One session at a time:
+/// a new client replaces the current one (you moved to another machine).
+pub async fn serve(
+    endpoint: Endpoint,
+    host_name: String,
+    auth: Arc<dyn Authorize>,
+    source: Arc<dyn Source>,
+) {
+    let current: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
+    while let Some(incoming) = endpoint.accept().await {
+        let (auth, source, current, host_name) = (
+            auth.clone(),
+            source.clone(),
+            current.clone(),
+            host_name.clone(),
+        );
+        tokio::spawn(async move {
+            let remote = incoming.remote_address();
+            let verdict = auth.authorize(remote).await;
+            let conn = match incoming.accept() {
+                Ok(connecting) => match connecting.await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log::info!("{remote}: handshake failed: {e}");
+                        return;
+                    }
+                },
+                Err(e) => {
+                    log::info!("{remote}: {e}");
+                    return;
+                }
+            };
+            let who = match verdict {
+                Ok(who) => who,
+                Err(reason) => {
+                    log::warn!("rejected {remote}: {reason}");
+                    conn.close(close::UNAUTHORIZED, reason.as_bytes());
+                    return;
+                }
+            };
+            log::info!("session from {who}");
+            if let Some(old) = current.lock().expect("lock").replace(conn.clone()) {
+                old.close(close::REPLACED, b"another client connected to this host");
+            }
+            match session(&conn, host_name, source).await {
+                Ok(()) => log::info!("session from {who} ended"),
+                Err(e) => log::warn!("session from {who} ended: {e}"),
+            }
+            let mut cur = current.lock().expect("lock");
+            if cur
+                .as_ref()
+                .is_some_and(|c| c.stable_id() == conn.stable_id())
+            {
+                *cur = None;
+            }
+        });
+    }
+}
+
+async fn session(
+    conn: &Connection,
+    host_name: String,
+    source: Arc<dyn Source>,
+) -> Result<(), Error> {
+    let (mut send, mut recv) = conn.accept_bi().await?;
+    let hello = match framing::read::<ClientMessage, _>(&mut recv).await? {
+        ClientMessage::Hello(h) => h,
+        other => return Err(Error::Protocol(format!("expected Hello, got {other:?}"))),
+    };
+    if hello.protocol_version != PROTOCOL_VERSION {
+        let reason = format!(
+            "protocol version mismatch: client {}, host {PROTOCOL_VERSION}. Update both to the same Hopper build.",
+            hello.protocol_version
+        );
+        let _ = framing::write(
+            &mut send,
+            &HostMessage::Bye {
+                reason: reason.clone(),
+            },
+        )
+        .await;
+        conn.close(close::VERSION, reason.as_bytes());
+        return Err(Error::Protocol(reason));
+    }
+
+    let sink = FrameSink::new(conn.clone());
+    let started = {
+        let (sink, hello) = (sink.clone(), hello.clone());
+        tokio::task::spawn_blocking(move || source.start(&hello, sink))
+            .await
+            .map_err(|e| Error::Protocol(format!("source panicked: {e}")))?
+    };
+    let started = match started {
+        Ok(s) => s,
+        Err(reason) => {
+            let _ = framing::write(
+                &mut send,
+                &HostMessage::Bye {
+                    reason: reason.clone(),
+                },
+            )
+            .await;
+            let _ = send.finish();
+            conn.close(close::HOST_ERROR, reason.as_bytes());
+            return Err(Error::Refused(reason));
+        }
+    };
+    log::info!(
+        "streaming {}x{}@{} {:?} with {} to {}",
+        started.width,
+        started.height,
+        started.fps,
+        started.codec,
+        started.encoder,
+        hello.client_name
+    );
+    let welcome = Welcome {
+        protocol_version: PROTOCOL_VERSION,
+        host_name,
+        codec: started.codec,
+        width: started.width,
+        height: started.height,
+        fps: started.fps,
+        encoder: started.encoder.clone(),
+    };
+    let guard = started.guard;
+    let result = run(conn, &sink, &mut send, recv, welcome).await;
+    sink.mark_closed();
+    // Stopping capture can block (it waits for the capture thread).
+    let _ = tokio::task::spawn_blocking(move || drop(guard)).await;
+    result
+}
+
+async fn run(
+    conn: &Connection,
+    sink: &FrameSink,
+    send: &mut quinn::SendStream,
+    mut recv: quinn::RecvStream,
+    welcome: Welcome,
+) -> Result<(), Error> {
+    framing::write(send, &HostMessage::Welcome(welcome)).await?;
+
+    // Reading a framed message isn't cancel-safe, so it gets its own task.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let reader = tokio::spawn(async move {
+        loop {
+            let msg = framing::read::<ClientMessage, _>(&mut recv).await;
+            let end = msg.is_err();
+            if tx.send(msg).is_err() || end {
+                break;
+            }
+        }
+    });
+
+    let mut stats = tokio::time::interval(Duration::from_secs(1));
+    stats.tick().await;
+    let result = loop {
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Some(Ok(ClientMessage::RequestKeyframe)) => sink.request_keyframe(),
+                Some(Ok(ClientMessage::Ping { client_time_us })) => {
+                    let pong = HostMessage::Pong { client_time_us, host_time_us: clock::now_us() };
+                    if let Err(e) = framing::write(send, &pong).await {
+                        break Err(e.into());
+                    }
+                }
+                // Bitrate adaptation is M3; input and clipboard are M2.
+                Some(Ok(_)) => {}
+                Some(Err(framing::FramingError::Closed)) | None => break Ok(()),
+                Some(Err(e)) => break Err(e.into()),
+            },
+            _ = stats.tick() => {
+                if let Err(e) = framing::write(send, &HostMessage::Stats(sink.take_stats())).await {
+                    break Err(e.into());
+                }
+            }
+            e = conn.closed() => break match e {
+                quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::LocallyClosed => Ok(()),
+                e => Err(e.into()),
+            },
+        }
+    };
+    reader.abort();
+    conn.close(close::DONE, b"");
+    result
+}

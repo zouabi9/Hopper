@@ -6,6 +6,7 @@ members = [
     "crates/hopper-client",
     "crates/hopper-tailscale",
     "crates/hopper-wake",
+    "crates/hopper-stream",
 ]
 
 [workspace.package]
@@ -16,4 +17,5 @@ publish = false
 
 [workspace.dependencies]
 hopper-proto = { path = "crates/hopper-proto" }
+hopper-stream = { path = "crates/hopper-stream" }
 serde = { version = "1", features = ["derive"] }

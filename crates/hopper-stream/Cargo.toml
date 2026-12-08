@@ -1,0 +1,22 @@
+[package]
+name = "hopper-stream"
+description = "Hopper session transport: QUIC (quinn) control stream and video datagrams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hopper-proto.workspace = true
+bytes = "1"
+postcard = { version = "1", features = ["use-std"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+serde.workspace = true
+thiserror = "2"
+log = "0.4"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
