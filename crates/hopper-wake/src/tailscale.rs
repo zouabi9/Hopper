@@ -63,15 +63,15 @@ impl TailscaleCli {
     /// Uses `path` as given, except that the default `tailscale` is looked up in the usual
     /// macOS install locations first.
     pub fn new(path: &str) -> Self {
-        if path == "tailscale" && cfg!(target_os = "macos") {
-            if let Some(found) = MACOS_CLI_PATHS
+        if path == "tailscale"
+            && cfg!(target_os = "macos")
+            && let Some(found) = MACOS_CLI_PATHS
                 .iter()
                 .find(|p| std::path::Path::new(p).exists())
-            {
-                return TailscaleCli {
-                    path: found.to_string(),
-                };
-            }
+        {
+            return TailscaleCli {
+                path: found.to_string(),
+            };
         }
         TailscaleCli {
             path: path.to_string(),

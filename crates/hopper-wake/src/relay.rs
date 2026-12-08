@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::config::ResolvedHost;
-use crate::protocol::{HostInfo, Request, Response, MAX_REQUEST};
-use crate::tailscale::{is_tailscale_ip, Identify};
+use crate::protocol::{HostInfo, MAX_REQUEST, Request, Response};
+use crate::tailscale::{Identify, is_tailscale_ip};
 use crate::wol::{self, WakeTarget};
 
 /// Connections handled at once; more are closed straight away.

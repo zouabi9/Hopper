@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use hopper_wake::config::Config;
-use hopper_wake::relay::{log, Relay};
-use hopper_wake::tailscale::{is_tailscale_ip, TailscaleCli};
+use hopper_wake::relay::{Relay, log};
+use hopper_wake::tailscale::{TailscaleCli, is_tailscale_ip};
 
 #[derive(Parser)]
 #[command(
@@ -57,7 +57,9 @@ fn run(args: Args) -> Result<(), String> {
             .ok_or("this device has no Tailscale address; is Tailscale up?")?,
     };
     if !is_tailscale_ip(listen_ip) {
-        return Err(format!("listen = {listen_ip} is not a Tailscale address; the relay only listens on the tailnet"));
+        return Err(format!(
+            "listen = {listen_ip} is not a Tailscale address; the relay only listens on the tailnet"
+        ));
     }
 
     let allowed: Vec<String> = if cfg.allowed_users.is_empty() {
