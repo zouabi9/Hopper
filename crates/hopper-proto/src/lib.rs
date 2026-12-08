@@ -2,12 +2,19 @@
 //!
 //! Media (video, audio) travels on unreliable QUIC datagrams; everything here
 //! that must arrive (input, clipboard, control) travels on reliable streams.
-//! The encoding (e.g. postcard) is chosen in M1; these types are the contract.
+//! Control messages are postcard-encoded with a 4-byte length prefix (see
+//! `hopper-stream`); video datagrams carry a fixed [`VideoFragmentHeader`].
 
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
+
+/// QUIC ALPN identifier; changes with [`PROTOCOL_VERSION`].
+pub const ALPN: &[u8] = b"hopper/2";
+
+/// UDP port the host listens on (on its Tailscale address).
+pub const DEFAULT_PORT: u16 = 9010;
 
 /// Video codecs Hopper can negotiate. Every machine in the current setup
 /// (RTX 3080, M2, Mac mini) encodes or decodes both in hardware.
@@ -37,6 +44,21 @@ pub struct Welcome {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// Human-readable encoder, e.g. "NVIDIA H.264 Encoder MFT (hardware)".
+    pub encoder: String,
+}
+
+/// Once-a-second numbers from the host, for the stats overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct HostStats {
+    /// Frames sent in the last second.
+    pub fps: f32,
+    /// Video bits sent in the last second.
+    pub bitrate_bps: u32,
+    /// Average time from capture to encoded frame, in milliseconds.
+    pub encode_ms: f32,
+    /// Keyframes sent in the last second.
+    pub keyframes: u32,
 }
 
 /// Control messages on the reliable stream, client -> host.
@@ -49,28 +71,54 @@ pub enum ClientMessage {
     SetBitrate(u32),
     Input(InputEvent),
     Clipboard(String),
+    /// Clock sync: the host answers with [`HostMessage::Pong`].
+    Ping {
+        client_time_us: u64,
+    },
 }
 
 /// Control messages on the reliable stream, host -> client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HostMessage {
     Welcome(Welcome),
     Clipboard(String),
-    Bye { reason: String },
+    Bye {
+        reason: String,
+    },
+    Pong {
+        client_time_us: u64,
+        host_time_us: u64,
+    },
+    Stats(HostStats),
 }
 
 /// Keyboard and mouse events. Keys are sent as USB HID usage codes so they
 /// are layout independent; the host maps them to its OS's scancodes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
-    Key { hid_usage: u16, down: bool },
+    Key {
+        hid_usage: u16,
+        down: bool,
+    },
     /// Absolute position, normalized to 0.0..=1.0 of the streamed display.
-    MouseMove { x: f32, y: f32 },
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
     /// Relative motion, used when the cursor is locked.
-    MouseDelta { dx: i32, dy: i32 },
-    MouseButton { button: MouseButton, down: bool },
+    MouseDelta {
+        dx: i32,
+        dy: i32,
+    },
+    MouseButton {
+        button: MouseButton,
+        down: bool,
+    },
     /// Scroll in lines (positive = up / right).
-    Scroll { dx: f32, dy: f32 },
+    Scroll {
+        dx: f32,
+        dy: f32,
+    },
     /// Release every key and button the host thinks is held.
     ReleaseAll,
 }
@@ -85,13 +133,87 @@ pub enum MouseButton {
 }
 
 /// Header in front of each video datagram. A frame larger than one datagram
-/// (Tailscale MTU is 1280) is split into `fragment_count` pieces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// (Tailscale MTU is 1280) is split into `fragment_count` pieces, all the
+/// same size except the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoFragmentHeader {
     pub frame_id: u32,
     pub fragment_index: u16,
     pub fragment_count: u16,
     pub keyframe: bool,
-    /// Host capture time in microseconds, for latency measurement.
+    /// Host clock (microseconds) when the frame was captured, for latency.
     pub capture_time_us: u64,
+}
+
+impl VideoFragmentHeader {
+    /// Encoded size: fixed, so the payload per datagram is easy to compute.
+    pub const LEN: usize = 17;
+
+    pub fn write(&self, out: &mut [u8; Self::LEN]) {
+        out[0..4].copy_from_slice(&self.frame_id.to_le_bytes());
+        out[4..6].copy_from_slice(&self.fragment_index.to_le_bytes());
+        out[6..8].copy_from_slice(&self.fragment_count.to_le_bytes());
+        out[8] = self.keyframe as u8;
+        out[9..17].copy_from_slice(&self.capture_time_us.to_le_bytes());
+    }
+
+    /// Splits a datagram into its header and payload. `None` if it is too
+    /// short or malformed.
+    pub fn read(datagram: &[u8]) -> Option<(Self, &[u8])> {
+        let (h, payload) = datagram.split_at_checked(Self::LEN)?;
+        let header = Self {
+            frame_id: u32::from_le_bytes(h[0..4].try_into().ok()?),
+            fragment_index: u16::from_le_bytes(h[4..6].try_into().ok()?),
+            fragment_count: u16::from_le_bytes(h[6..8].try_into().ok()?),
+            keyframe: match h[8] {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+            capture_time_us: u64::from_le_bytes(h[9..17].try_into().ok()?),
+        };
+        (header.fragment_count > 0 && header.fragment_index < header.fragment_count)
+            .then_some((header, payload))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragment_header_round_trips() {
+        let h = VideoFragmentHeader {
+            frame_id: 0xdead_beef,
+            fragment_index: 3,
+            fragment_count: 9,
+            keyframe: true,
+            capture_time_us: 123_456_789_012,
+        };
+        let mut buf = [0u8; VideoFragmentHeader::LEN];
+        h.write(&mut buf);
+        let mut dgram = buf.to_vec();
+        dgram.extend_from_slice(b"payload");
+        let (back, payload) = VideoFragmentHeader::read(&dgram).unwrap();
+        assert_eq!(back, h);
+        assert_eq!(payload, b"payload");
+    }
+
+    #[test]
+    fn fragment_header_rejects_garbage() {
+        assert!(VideoFragmentHeader::read(&[0; 5]).is_none());
+        let mut buf = [0u8; VideoFragmentHeader::LEN];
+        VideoFragmentHeader {
+            frame_id: 1,
+            fragment_index: 2,
+            fragment_count: 2,
+            keyframe: false,
+            capture_time_us: 0,
+        }
+        .write(&mut buf);
+        assert!(
+            VideoFragmentHeader::read(&buf).is_none(),
+            "index must be below count"
+        );
+    }
 }

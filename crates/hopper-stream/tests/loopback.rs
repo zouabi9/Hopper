@@ -1,0 +1,179 @@
+//! A host and a client talking over QUIC on localhost.
+
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use hopper_stream::host::{self, AllowAll, Authorize, FrameSink, Source, Started, VideoFrame};
+use hopper_stream::{Codec, Error, Hello, client, clock, quic};
+
+/// Emits numbered frames: big keyframes on request, small frames otherwise.
+struct Numbers;
+
+struct Stop(Arc<AtomicBool>);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn payload(n: u32, key: bool) -> Vec<u8> {
+    let len = if key { 50_000 } else { 3_000 };
+    let mut v = n.to_le_bytes().to_vec();
+    v.extend((0..len).map(|i| (i as u32 ^ n) as u8));
+    v
+}
+
+impl Source for Numbers {
+    fn start(&self, hello: &Hello, sink: FrameSink) -> Result<Started, String> {
+        assert_eq!(hello.client_name, "test-client");
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            let mut n = 0u32;
+            while !s.load(Ordering::Acquire) {
+                let key = sink.take_keyframe_request();
+                let data = payload(n, key);
+                if !sink.send(VideoFrame {
+                    data: &data,
+                    keyframe: key,
+                    capture_time_us: clock::now_us(),
+                    encode_time: Duration::from_millis(2),
+                }) {
+                    break;
+                }
+                n += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Ok(Started {
+            codec: Codec::H264,
+            width: 640,
+            height: 360,
+            fps: 200,
+            encoder: "numbers".into(),
+            guard: Box::new(Stop(stop)),
+        })
+    }
+}
+
+struct Deny;
+impl Authorize for Deny {
+    fn authorize(
+        &self,
+        _: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + '_>> {
+        Box::pin(async { Err("node x belongs to someone else".to_string()) })
+    }
+}
+
+fn hello() -> Hello {
+    Hello {
+        protocol_version: hopper_proto::PROTOCOL_VERSION,
+        client_name: "test-client".into(),
+        codecs: vec![Codec::H264],
+        max_width: 1920,
+        max_height: 1080,
+        max_fps: 60,
+    }
+}
+
+fn start_host(auth: Arc<dyn Authorize>) -> SocketAddr {
+    let ep = quic::server("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = ep.local_addr().unwrap();
+    tokio::spawn(host::serve(
+        ep,
+        "loopback-host".into(),
+        auth,
+        Arc::new(Numbers),
+    ));
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streams_frames_and_honours_keyframe_requests() {
+    let addr = start_host(Arc::new(AllowAll));
+    let (session, frames) = client::connect(addr, hello()).await.unwrap();
+    assert_eq!(session.welcome.host_name, "loopback-host");
+    assert_eq!(session.welcome.encoder, "numbers");
+
+    let frames = Arc::new(std::sync::Mutex::new(frames));
+    let recv = |n: usize| {
+        let frames = frames.clone();
+        tokio::task::spawn_blocking(move || {
+            let rx = frames.lock().unwrap();
+            (0..n)
+                .map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("frame"))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let got = recv(20).await.unwrap();
+    assert!(got[0].keyframe, "a session starts with a keyframe");
+    for f in &got {
+        let n = u32::from_le_bytes(f.data[..4].try_into().unwrap());
+        assert_eq!(f.data, payload(n, f.keyframe), "frame {n} intact");
+    }
+
+    session.request_keyframe();
+    let got = recv(40).await.unwrap();
+    assert!(got.iter().any(|f| f.keyframe), "keyframe after request");
+
+    // Stats and the clock offset arrive within a couple of seconds.
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let s = session.stats();
+    assert!(s.host.fps > 10.0, "host stats: {s:?}");
+    assert!(s.bitrate_bps > 0);
+    assert!(s.max_datagram >= 1000);
+    let local = session
+        .host_to_local_us(clock::now_us())
+        .expect("offset measured");
+    // Same process, same clock: the offset is about zero.
+    assert!(local.abs_diff(clock::now_us()) < 50_000);
+    assert!(session.ended().is_none());
+    drop(frames);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejection_reason_reaches_the_client() {
+    let addr = start_host(Arc::new(Deny));
+    match client::connect(addr, hello()).await {
+        Err(Error::Refused(reason)) => {
+            assert!(reason.contains("belongs to someone else"), "{reason}")
+        }
+        Err(e) => panic!("wrong error: {e}"),
+        Ok(_) => panic!("should be refused"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_client_replaces_the_old_one() {
+    let addr = start_host(Arc::new(AllowAll));
+    let (first, _f1) = client::connect(addr, hello()).await.unwrap();
+    let (_second, f2) = client::connect(addr, hello()).await.unwrap();
+    tokio::task::spawn_blocking(move || f2.recv_timeout(Duration::from_secs(5)).unwrap())
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if first.ended().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let why = first.ended().expect("first session ended");
+    assert!(why.contains("another client"), "{why}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn version_mismatch_is_explained() {
+    let addr = start_host(Arc::new(AllowAll));
+    let mut h = hello();
+    h.protocol_version = 1;
+    match client::connect(addr, h).await {
+        Err(Error::Refused(reason)) => assert!(reason.contains("version"), "{reason}"),
+        Err(e) => panic!("wrong error: {e}"),
+        Ok(_) => panic!("should be refused"),
+    }
+}
