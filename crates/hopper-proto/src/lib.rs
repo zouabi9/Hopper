@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod annexb;
+
 /// Bumped whenever a message changes shape.
 pub const PROTOCOL_VERSION: u16 = 2;
 

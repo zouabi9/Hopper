@@ -108,6 +108,12 @@ impl FrameSink {
         self.0.keyframe_wanted.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether a keyframe request is waiting, without taking it. Lets a
+    /// source re-encode its last frame when the screen is idle.
+    pub fn keyframe_pending(&self) -> bool {
+        self.0.keyframe_wanted.load(Ordering::Acquire)
+    }
+
     pub fn request_keyframe(&self) {
         self.0.keyframe_wanted.store(true, Ordering::Release);
     }

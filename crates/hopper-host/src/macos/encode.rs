@@ -22,8 +22,8 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
-    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
@@ -80,6 +80,8 @@ pub struct EncodedFrame {
     pub keyframe: bool,
     /// Time from `encode()` being called to the encoded frame arriving.
     pub latency: Duration,
+    /// When `encode()` was called for this frame.
+    pub submitted: Option<Instant>,
 }
 
 /// What the output callback reports.
@@ -253,6 +255,22 @@ impl VtEncoder {
     /// Submit one frame. Returns once VideoToolbox has queued it; the encoded
     /// result arrives through the sink.
     pub fn encode(&self, image: &CVImageBuffer, pts: CMTime) -> Result<(), VtError> {
+        self.encode_with(image, pts, false)
+    }
+
+    /// Like [`encode`](Self::encode), optionally forcing a keyframe (used
+    /// when a streaming client lost packets and needs a fresh start).
+    pub fn encode_with(
+        &self,
+        image: &CVImageBuffer,
+        pts: CMTime,
+        force_keyframe: bool,
+    ) -> Result<(), VtError> {
+        let props = force_keyframe.then(|| {
+            let key: &CFString = unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame };
+            let yes: &CFType = CFBoolean::new(true);
+            CFDictionary::<CFString, CFType>::from_slices(&[key], &[yes])
+        });
         let submitted = Box::into_raw(Box::new(Instant::now()));
         let mut flags = VTEncodeInfoFlags(0);
         let status = unsafe {
@@ -260,7 +278,7 @@ impl VtEncoder {
                 image,
                 pts,
                 self.frame_duration,
-                None,
+                props.as_ref().map(|d| d.as_opaque()),
                 submitted.cast(),
                 &mut flags,
             )
@@ -355,6 +373,7 @@ unsafe extern "C-unwind" fn output_callback(
                 annexb,
                 keyframe,
                 latency: submitted.map(|t| t.elapsed()).unwrap_or_default(),
+                submitted,
             }),
             Err(e) => EncoderEvent::Error(e),
         }

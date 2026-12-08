@@ -6,11 +6,31 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["software"]
+# OpenH264 (built from source) for the --test-pattern source. Off only for
+# cross-compiled type checks, where its C++ can't be built.
+software = ["dep:openh264"]
+
 [dependencies]
 hopper-proto.workspace = true
+hopper-stream.workspace = true
+hopper-tailscale = { path = "../hopper-tailscale" }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+log = "0.4"
+openh264 = { version = "0.9", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
