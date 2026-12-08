@@ -182,10 +182,19 @@ Where Hopper still earns its keep:
 
 Recommendation: do M0 with Sunshine/Apollo + Moonlight first. If your hosts are all Windows and it feels good, use it and build only the parts it lacks. If you have a Mac host or want the desktop experience, build Hopper.
 
+## Machines
+
+| Machine | Role | Notes |
+| --- | --- | --- |
+| PC: Ryzen 7 5800X3D, RTX 3080 12 GB, Windows 10 | Host, M0 starts here | NVENC H.264/HEVC; no AV1 encode on RTX 30. Windows 10 is out of mainstream support, so plan on Windows 11 or ESU |
+| Mac mini M6 | Host | VideoToolbox H.264/HEVC; needs Screen Recording + Accessibility; sleep-only for remote wake |
+| MacBook Air M2 | Main client | Hardware HEVC decode |
+| iPhone 17 | Client, Phase 3 | Touch/trackpad modes |
+
+Every machine encodes or decodes HEVC in hardware, so HEVC can become the default soon after M1.
+
 ## Open questions
 
-- [ ] Which OS does each of your machines run, and which ones will be hosts? This sets whether M0 starts on Windows or macOS.
-- [ ] Which GPU is in each host (NVIDIA, AMD, Intel, Apple Silicon)?
 - [ ] Is there an always-on device on the home LAN for remote wake (Pi, NAS, router)?
 - [ ] Is the main use office work, or also gaming and media? This sets the 60 fps vs 120 fps and codec priorities.
 

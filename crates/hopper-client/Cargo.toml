@@ -1,0 +1,10 @@
+[package]
+name = "hopper-client"
+description = "Hopper client: device list, decode, render, input capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hopper-proto.workspace = true
