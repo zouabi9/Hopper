@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub struct FrameStats {
     arrivals: Vec<Instant>,
     work: Vec<Duration>,
+    latency: Vec<Duration>,
 }
 
 /// Summary printed at the end of a run.
@@ -20,6 +21,9 @@ pub struct Summary {
     pub work_p50_ms: Option<f64>,
     pub work_p95_ms: Option<f64>,
     pub work_max_ms: Option<f64>,
+    pub latency_p50_ms: Option<f64>,
+    pub latency_p95_ms: Option<f64>,
+    pub latency_max_ms: Option<f64>,
 }
 
 impl FrameStats {
@@ -37,6 +41,12 @@ impl FrameStats {
         self.work.push(d);
     }
 
+    /// Record end-to-end encode latency (submit until the encoded frame is
+    /// back), for encoders that report it asynchronously.
+    pub fn latency_took(&mut self, d: Duration) {
+        self.latency.push(d);
+    }
+
     pub fn summary(&self) -> Option<Summary> {
         if self.arrivals.len() < 2 {
             return None;
@@ -49,7 +59,9 @@ impl FrameStats {
             .windows(2)
             .map(|w| w[1].duration_since(w[0]).as_secs_f64() * 1000.0)
             .collect();
-        let mut work: Vec<f64> = self.work.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+        let ms = |v: &[Duration]| v.iter().map(|d| d.as_secs_f64() * 1000.0).collect::<Vec<f64>>();
+        let mut work = ms(&self.work);
+        let mut latency = ms(&self.latency);
         Some(Summary {
             frames: self.arrivals.len(),
             fps: if span > 0.0 { (self.arrivals.len() - 1) as f64 / span } else { 0.0 },
@@ -59,6 +71,9 @@ impl FrameStats {
             work_p50_ms: percentile(&mut work, 50.0),
             work_p95_ms: percentile(&mut work, 95.0),
             work_max_ms: percentile(&mut work, 100.0),
+            latency_p50_ms: percentile(&mut latency, 50.0),
+            latency_p95_ms: percentile(&mut latency, 95.0),
+            latency_max_ms: percentile(&mut latency, 100.0),
         })
     }
 }
@@ -74,6 +89,9 @@ impl std::fmt::Display for Summary {
         )?;
         if let (Some(p50), Some(p95), Some(max)) = (self.work_p50_ms, self.work_p95_ms, self.work_max_ms) {
             writeln!(f, "encode submit:   p50 {p50:.2} ms, p95 {p95:.2} ms, max {max:.2} ms")?;
+        }
+        if let (Some(p50), Some(p95), Some(max)) = (self.latency_p50_ms, self.latency_p95_ms, self.latency_max_ms) {
+            writeln!(f, "encode latency:  p50 {p50:.2} ms, p95 {p95:.2} ms, max {max:.2} ms")?;
         }
         Ok(())
     }
@@ -106,6 +124,7 @@ mod tests {
         assert!((sum.fps - 60.0).abs() < 0.1, "fps {}", sum.fps);
         assert!((sum.interval_p95_ms - 16.667).abs() < 0.01);
         assert_eq!(sum.work_p50_ms, Some(2.0));
+        assert_eq!(sum.latency_p50_ms, None);
     }
 
     #[test]
