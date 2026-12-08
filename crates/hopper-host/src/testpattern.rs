@@ -44,7 +44,9 @@ impl Source for TestPattern {
             .bitrate(BitRate::from_bps(p.bitrate_bps))
             .max_frame_rate(FrameRate::from_hz(p.fps as f32))
             .adaptive_quantization(false)
-            .skip_frames(false);
+            .background_detection(false)
+            // Lets OpenH264 hold the bitrate; a skipped frame just isn't sent.
+            .skip_frames(true);
         let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|e| format!("OpenH264 encoder: {e}"))?;
 

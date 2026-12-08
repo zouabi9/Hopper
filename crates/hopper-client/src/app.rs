@@ -12,7 +12,9 @@ use hopper_wake::protocol::HostInfo;
 
 use crate::backend::{Backend, Command, Event, Snapshot};
 use crate::model::{self, Connectable, PathQuality};
-use crate::settings::{Settings, Theme};
+use crate::settings::{Settings, StreamSize, Theme};
+use crate::video::view::{Action, VideoView};
+use crate::video::{Limits, VideoSession};
 
 const GREEN: Color32 = Color32::from_rgb(0x2f, 0xa8, 0x4f);
 const AMBER: Color32 = Color32::from_rgb(0xd0, 0x8a, 0x1c);
@@ -47,11 +49,14 @@ pub struct HopperApp {
     relay_hosts: Option<Result<Vec<HostInfo>, String>>,
     relay_asked: Option<String>,
     wakes: HashMap<String, WakeState>,
-    connect_to: Option<Device>,
+    video: Option<VideoSession>,
+    view: VideoView,
+    /// `--connect ADDR`: open a session to this address at startup.
+    connect_arg: Option<std::net::SocketAddr>,
 }
 
 impl HopperApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool, connect: Option<std::net::SocketAddr>) -> Self {
         let settings_path = if demo {
             None
         } else {
@@ -83,7 +88,9 @@ impl HopperApp {
             relay_hosts: None,
             relay_asked: None,
             wakes: HashMap::new(),
-            connect_to: None,
+            video: None,
+            view: VideoView::new(true),
+            connect_arg: connect,
         };
         app.refresh();
         app.ask_relay_hosts();
@@ -353,7 +360,7 @@ impl HopperApp {
                             Connectable::Yes => resp.on_hover_text(format!("Open {}", d.dns_name)),
                         };
                         if resp.clicked() {
-                            self.connect_to = Some(d.clone());
+                            self.start_session(ui.ctx(), d);
                         }
                         if let Some(host) = wake_name.filter(|_| !d.is_self && !d.online) {
                             let busy = matches!(self.wakes.get(&d.stable_id), Some(WakeState::Sending));
@@ -395,36 +402,38 @@ impl HopperApp {
         }
     }
 
-    fn connect_dialog(&mut self, ctx: &egui::Context) {
-        let Some(d) = &self.connect_to else { return };
-        let ip = d.connect_ip().map(|ip| ip.to_string()).unwrap_or_default();
-        let resp = egui::Modal::new(egui::Id::unique("connect")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.heading(format!("Connect to {}", d.name));
-            ui.add_space(6.0);
-            ui.label(
-                "Streaming isn't built yet. It arrives with milestone M1, and this button \
-                 will then open a session window here.",
-            );
-            ui.add_space(6.0);
-            egui::Grid::new("connect-info").num_columns(2).show(ui, |ui| {
-                ui.label("Address");
-                ui.monospace(&ip);
-                ui.end_row();
-                ui.label("Name");
-                ui.monospace(&d.dns_name);
-                ui.end_row();
-                ui.label("Path");
-                ui.label(model::path_label(&d.path).2);
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.button("Close").clicked())
-                .inner
-        });
-        if resp.inner || resp.should_close() {
-            self.connect_to = None;
-        }
+    fn client_name(&self) -> String {
+        self.tailnet
+            .as_ref()
+            .and_then(|t| t.as_ref().ok())
+            .and_then(|t| t.devices.iter().find(|d| d.is_self).map(|d| d.name.clone()))
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .unwrap_or_else(|| "hopper-client".into())
+    }
+
+    fn limits(&self) -> Limits {
+        let (max_width, max_height) = self.settings.stream_size.limits();
+        Limits { max_width, max_height, max_fps: self.settings.max_fps }
+    }
+
+    fn start_session(&mut self, ctx: &egui::Context, d: &Device) {
+        let Some(ip) = d.connect_ip() else { return };
+        let addr = std::net::SocketAddr::new(ip, hopper_proto::DEFAULT_PORT);
+        self.open(ctx, d.stable_id.clone(), d.name.clone(), addr);
+    }
+
+    fn open(&mut self, ctx: &egui::Context, id: String, name: String, addr: std::net::SocketAddr) {
+        self.view = VideoView::new(self.settings.show_stats);
+        self.video = Some(VideoSession::start(ctx.clone(), id, name, addr, self.client_name(), self.limits()));
+    }
+
+    /// Tailscale's current path to the session's host, for the overlay.
+    fn session_path(&self, id: &str) -> Option<(PathQuality, String)> {
+        let snap = self.tailnet.as_ref()?.as_ref().ok()?;
+        let d = snap.devices.iter().find(|d| d.stable_id == id)?;
+        let (q, label, tip) = model::path_label(&d.path);
+        Some((q, format!("{label}: {tip}")))
     }
 
     // ---- settings ------------------------------------------------------------
@@ -478,6 +487,28 @@ impl HopperApp {
             }
 
             self.wake_mapping(ui);
+
+            section(ui, "Streaming");
+            ui.horizontal(|ui| {
+                ui.label("Largest stream");
+                for size in [StreamSize::P1080, StreamSize::P1440, StreamSize::Native] {
+                    ui.selectable_value(&mut self.settings.stream_size, size, size.label());
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Hosts with bigger screens scale down to this. 1080p keeps 60 fps easy; \
+                     Native is sharpest on a fast LAN.",
+                )
+                .color(ui.visuals().weak_text_color()),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Frame rate");
+                ui.selectable_value(&mut self.settings.max_fps, 30, "30");
+                ui.selectable_value(&mut self.settings.max_fps, 60, "60");
+                ui.selectable_value(&mut self.settings.max_fps, 120, "120");
+            });
+            ui.checkbox(&mut self.settings.show_stats, "Show the stats overlay when a session starts (F1 toggles it)");
 
             section(ui, "Machines list");
             ui.checkbox(
@@ -566,8 +597,31 @@ impl HopperApp {
 }
 
 impl eframe::App for HopperApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.handle_events();
+
+        if let Some(addr) = self.connect_arg.take() {
+            self.open(ui.ctx(), String::new(), addr.to_string(), addr);
+        }
+        if self.video.is_some()
+            && self.last_refresh.is_none_or(|t| t.elapsed() >= self.settings.refresh_interval())
+        {
+            // Keep the device list fresh: the overlay shows the current path.
+            self.refresh();
+        }
+        if let Some(video) = &self.video {
+            let path = self.session_path(&video.device_id);
+            let action = egui::CentralPanel::no_frame()
+                .show(ui, |ui| self.view.show(ui, frame, video, path))
+                .inner;
+            if matches!(action, Action::Disconnect) {
+                self.view.release(frame.wgpu_render_state());
+                self.video = None;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            self.persist_settings();
+            return;
+        }
 
         let interval = self.settings.refresh_interval();
         if self.last_refresh.is_none_or(|t| t.elapsed() >= interval) {
@@ -587,8 +641,6 @@ impl eframe::App for HopperApp {
                 Screen::Machines => self.machines(ui),
                 Screen::Settings => self.settings_page(ui),
             });
-        let ctx = ui.ctx().clone();
-        self.connect_dialog(&ctx);
         self.persist_settings();
     }
 }

@@ -23,7 +23,7 @@ const PARTIAL_MAX_AGE: Duration = Duration::from_millis(150);
 const KEYFRAME_RETRY: Duration = Duration::from_millis(300);
 /// Complete frames waiting for the decoder. More than a couple means the
 /// decoder is behind; then frames are dropped and a keyframe requested.
-const FRAME_QUEUE: usize = 6;
+const FRAME_QUEUE: usize = 16;
 
 /// A complete, decodable-in-order frame.
 #[derive(Debug)]
@@ -291,7 +291,6 @@ async fn receive_video(
                         continue;
                     }
                     shared.need_keyframe.store(false, Ordering::Release);
-                    last_request = None;
                 }
                 window_frames += 1;
                 let frame = ReceivedFrame {

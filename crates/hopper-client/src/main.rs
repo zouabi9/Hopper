@@ -10,12 +10,20 @@ mod backend;
 mod demo;
 mod model;
 mod settings;
+mod video;
 mod wake;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let demo = std::env::args().any(|a| a == "--demo") || std::env::var_os("HOPPER_DEMO").is_some();
+    // `--connect 100.x.y.z[:port]` opens a session straight away (handy for
+    // testing against `hopper-host --test-pattern` or without the list).
+    let connect = std::env::args()
+        .skip_while(|a| a != "--connect")
+        .nth(1)
+        .map(|a| parse_addr(&a).unwrap_or_else(|e| panic!("--connect {a}: {e}")));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hopper")
@@ -27,8 +35,17 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Hopper",
         options,
-        Box::new(move |cc| Ok(Box::new(app::HopperApp::new(cc, demo)))),
+        Box::new(move |cc| Ok(Box::new(app::HopperApp::new(cc, demo, connect)))),
     )
+}
+
+fn parse_addr(s: &str) -> Result<std::net::SocketAddr, String> {
+    if let Ok(a) = s.parse() {
+        return Ok(a);
+    }
+    s.parse::<std::net::IpAddr>()
+        .map(|ip| std::net::SocketAddr::new(ip, hopper_proto::DEFAULT_PORT))
+        .map_err(|e| e.to_string())
 }
 
 /// The window and taskbar/Dock icon (on macOS the app bundle's .icns wins
@@ -43,6 +60,13 @@ fn window_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connect_addresses() {
+        assert_eq!(super::parse_addr("100.1.2.3").unwrap().port(), 9010);
+        assert_eq!(super::parse_addr("100.1.2.3:7000").unwrap().port(), 7000);
+        assert!(super::parse_addr("pc").is_err());
+    }
+
     #[test]
     fn icon_decodes() {
         let icon = super::window_icon();
