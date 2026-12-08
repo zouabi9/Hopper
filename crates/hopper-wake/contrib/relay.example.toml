@@ -1,0 +1,31 @@
+# Hopper wake relay config. Copy to /etc/hopper/wake-relay.toml.
+
+# Listen address. Leave unset to use this device's own Tailscale IPv4 address.
+# The relay refuses any address outside the tailnet ranges.
+# listen = "100.101.102.103"
+# port = 9009
+
+# Tailscale login names allowed to wake hosts. Leave empty to allow only the
+# Tailscale user this relay device is logged in as (the usual setup).
+# allowed_users = ["you@example.com"]
+
+# Broadcast address of your home LAN. 255.255.255.255 works on most single-subnet
+# home networks; use the subnet broadcast (e.g. 192.168.1.255) if it doesn't.
+# broadcast = "192.168.1.255"
+# wol_port = 9
+
+# LAN address to send from, only needed if this device has several interfaces.
+# source = "192.168.1.20"
+
+# One block per machine. Get the MAC of the wired adapter:
+#   Windows: `getmac /v` or `ipconfig /all` (Physical Address of the Ethernet adapter)
+#   macOS:   `ifconfig en0 | grep ether` (en0 is usually Ethernet on a Mac mini)
+[[hosts]]
+name = "pc"
+mac = "AA-BB-CC-DD-EE-FF"
+note = "Win 10, wakes from sleep and shutdown"
+
+[[hosts]]
+name = "mac-mini"
+mac = "11:22:33:44:55:66"
+note = "sleep only"
