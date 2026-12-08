@@ -7,7 +7,7 @@ Goal: prove that Rust can capture the screen and hardware-encode it fast enough 
 | Machine | Role | Capture | Encoder |
 | --- | --- | --- | --- |
 | PC: Ryzen 7 5800X3D, RTX 3080 12 GB, Windows 10 | Host | Windows.Graphics.Capture (DXGI fallback) | NVENC: H.264, HEVC (no AV1 encode on RTX 30) |
-| Mac mini | Host | ScreenCaptureKit | VideoToolbox: H.264, HEVC |
+| Mac mini M6 | Host | ScreenCaptureKit | VideoToolbox: H.264, HEVC |
 | MacBook Air M2 | Client | | VideoToolbox decode: H.264, HEVC |
 | iPhone 17 | Client (Phase 3) | | VideoToolbox decode |
 
@@ -56,4 +56,4 @@ ffmpeg -f avfoundation -framerate 60 -i "1" -c:v hevc_videotoolbox -realtime 1 -
 | --- | --- | --- | --- | --- | --- |
 | PC | H.264 | | | | |
 | PC | HEVC | | | | |
-| Mac mini | capture | | | n/a | |
+| Mac mini M6 | capture | | | n/a | |

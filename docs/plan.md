@@ -187,7 +187,7 @@ Recommendation: do M0 with Sunshine/Apollo + Moonlight first. If your hosts are 
 | Machine | Role | Notes |
 | --- | --- | --- |
 | PC: Ryzen 7 5800X3D, RTX 3080 12 GB, Windows 10 | Host, M0 starts here | NVENC H.264/HEVC; no AV1 encode on RTX 30. Windows 10 is out of mainstream support, so plan on Windows 11 or ESU |
-| Mac mini (Apple Silicon) | Host | VideoToolbox H.264/HEVC; needs Screen Recording + Accessibility; sleep-only for remote wake |
+| Mac mini M6 | Host | VideoToolbox H.264/HEVC; needs Screen Recording + Accessibility; sleep-only for remote wake |
 | MacBook Air M2 | Main client | Hardware HEVC decode |
 | iPhone 17 | Client, Phase 3 | Touch/trackpad modes |
 
