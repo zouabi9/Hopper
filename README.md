@@ -6,7 +6,7 @@ Hopper is a background **host** on each computer plus a desktop **client** that 
 
 ## Status
 
-Planning. No code yet. See [docs/plan.md](docs/plan.md) for the spec and build plan.
+M0 (capture and encode spike). See [docs/plan.md](docs/plan.md) for the spec and build plan, and [docs/m0-spike.md](docs/m0-spike.md) to run the spike.
 
 ## How it works
 
@@ -43,14 +43,26 @@ Client (Windows/macOS)  ── QUIC over Tailscale (WireGuard, direct or DERP) �
 5. **Phase 2:** multi-monitor, cursor lock, file copy, privacy mode, multiple sessions, remote wake.
 6. **Phase 3:** iPad/Android clients, virtual displays, Linux host, game controllers.
 
-## Planned layout
+## Layout
 
 ```
 hopper/
   crates/
-    hopper-proto/    # messages and framing
+    hopper-proto/    # wire messages shared by host and client
     hopper-host/     # capture, encode, input injection, service, wake relay
+      examples/m0_capture.rs   # M0 spike
     hopper-client/   # UI, decode, render, input capture
   docs/
-    plan.md
+    plan.md          # spec and build plan
+    m0-spike.md      # how to run M0 and where to record results
 ```
+
+## Build
+
+```
+cargo build --workspace
+cargo test --workspace
+cargo run --release -p hopper-host --example m0_capture -- 10 h264
+```
+
+macOS builds need Xcode (ScreenCaptureKit bindings compile a Swift bridge).

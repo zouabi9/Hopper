@@ -1,0 +1,10 @@
+[package]
+name = "hopper-proto"
+description = "Wire messages shared by the Hopper host and client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
