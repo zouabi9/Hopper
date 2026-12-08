@@ -4,8 +4,8 @@ Remote wake for Hopper. A sleeping or powered-off machine is not on the tailnet,
 that *is* awake on the same home LAN has to send the Wake-on-LAN packet for it. This crate is
 that something:
 
-- **`hopper-wake-relay`** runs on an always-on device on the home LAN (a Raspberry Pi, NAS,
-  home server, or a router that runs Tailscale). It listens **only on its Tailscale address**,
+- **`hopper-wake-relay`** runs on an always-on device on the home LAN (the Mac mini for now;
+  a Raspberry Pi, NAS or home server also works). It listens **only on its Tailscale address**,
   checks every caller with `tailscale whois`, and broadcasts a magic packet for the host asked for.
 - **`hopper-wake`** is the CLI you run from anywhere on your tailnet to trigger it.
 
@@ -20,7 +20,7 @@ unchanged, and the client's Wake button will speak the same protocol.
 ## Use
 
 ```sh
-export HOPPER_WAKE_RELAY=pi          # the relay's MagicDNS name or 100.x address
+export HOPPER_WAKE_RELAY=mac-mini    # the relay's MagicDNS name or 100.x address
 hopper-wake list                     # hosts the relay knows
 hopper-wake wake pc                  # send the packet
 tailscale ping pc                    # wait for it to come back (10-40 s from sleep, longer from off)
@@ -42,42 +42,74 @@ hopper-wake send AA:BB:CC:DD:EE:FF   # no relay: send directly, when you're on t
 
 ## Install the relay
 
-Needs Tailscale installed and logged in on the relay device, and that device wired (or Wi-Fi)
-on the **same LAN** as the machines to wake.
+The relay device needs Tailscale installed and logged in, and must be on the **same LAN** as
+the machines to wake, ideally on Ethernet. The current plan is the **Mac mini**; Linux steps
+(Raspberry Pi, NAS) are below for later.
 
-### Build
+### macOS (Mac mini)
 
-On the device itself (simplest; a Pi 4/5 takes a few minutes):
+1. **Keep it awake.** System Settings > Energy: turn on **Prevent automatic sleeping when the
+   display is off** and **Start up automatically after a power failure**. A sleeping relay can't
+   wake anything.
+2. **Keep Tailscale running.** In the Tailscale menu bar app, turn on **Launch at login**. The
+   Tailscale app only runs while you're logged in, so after a power cut the relay is down until
+   someone logs in. Turning on automatic login (Users & Groups, not available with FileVault) or
+   running Homebrew's `tailscaled` as a system daemon avoids that.
+3. **Build and install** (needs Rust from [rustup.rs](https://rustup.rs)):
+
+   ```sh
+   git clone https://github.com/zouabi9/hopper && cd hopper/crates/hopper-wake
+   cargo build --release
+   sudo mkdir -p /usr/local/bin && sudo cp target/release/hopper-wake-relay target/release/hopper-wake /usr/local/bin/
+   ```
+
+4. **Configure.** Find the Mac mini's LAN IP with `ipconfig getifaddr en0`, then:
+
+   ```sh
+   mkdir -p ~/.config/hopper
+   cp contrib/relay.example.toml ~/.config/hopper/wake-relay.toml
+   open -e ~/.config/hopper/wake-relay.toml   # set broadcast, source, and the PC's MAC
+   hopper-wake-relay --config ~/.config/hopper/wake-relay.toml --check
+   ```
+
+   On a Mac, set `broadcast` to your subnet broadcast (e.g. `192.168.1.255`) and `source` to
+   the Mac mini's LAN IP, so the packet goes out on the LAN and not over the tailnet. `--check`
+   prints the Tailscale CLI it found; if it finds none, set `tailscale` in the config (or use
+   **Install CLI** in the Tailscale app's settings).
+
+5. **Start at login:**
+
+   ```sh
+   sed "s|__HOME__|$HOME|g" contrib/com.hopper.wake-relay.plist > ~/Library/LaunchAgents/com.hopper.wake-relay.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.hopper.wake-relay.plist
+   tail -f ~/Library/Logs/hopper-wake-relay.log   # every request is logged with caller and result
+   ```
+
+   To restart after a config change: `launchctl kickstart -k gui/$(id -u)/com.hopper.wake-relay`.
+
+6. **Firewall.** If the macOS firewall is on, allow the relay in:
+   `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add /usr/local/bin/hopper-wake-relay --unblockapp /usr/local/bin/hopper-wake-relay`.
+
+### Linux (Raspberry Pi, NAS, home server)
+
+Build on the device (a Pi 4/5 takes a few minutes) or cross-compile with
+[cross](https://github.com/cross-rs/cross) (`--target aarch64-unknown-linux-gnu` for 64-bit Pi
+OS, `armv7-unknown-linux-gnueabihf` for 32-bit):
 
 ```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-git clone https://github.com/zouabi9/hopper && cd hopper/crates/hopper-wake
 cargo build --release
 sudo install target/release/hopper-wake-relay /usr/local/bin/
-```
-
-Or cross-compile from another machine with [cross](https://github.com/cross-rs/cross):
-
-```sh
-cross build --release --target aarch64-unknown-linux-gnu     # 64-bit Raspberry Pi OS, most NAS/routers on ARM64
-cross build --release --target armv7-unknown-linux-gnueabihf # 32-bit Raspberry Pi OS
-```
-
-### Configure and start (Linux with systemd)
-
-```sh
 sudo mkdir -p /etc/hopper
-sudo cp contrib/relay.example.toml /etc/hopper/wake-relay.toml
-sudo nano /etc/hopper/wake-relay.toml           # add each machine's wired MAC address
-hopper-wake-relay --config /etc/hopper/wake-relay.toml --check   # prints listen address, users, hosts
+sudo cp contrib/relay.example.toml /etc/hopper/wake-relay.toml   # then add each machine's MAC
+hopper-wake-relay --config /etc/hopper/wake-relay.toml --check
 
 sudo cp contrib/hopper-wake-relay.service /etc/systemd/system/
 sudo systemctl enable --now hopper-wake-relay
-journalctl -u hopper-wake-relay -f              # every request is logged with caller and result
+journalctl -u hopper-wake-relay -f
 ```
 
-If `255.255.255.255` doesn't reach your machines (some routers or multi-interface devices),
-set `broadcast` to the subnet broadcast, e.g. `192.168.1.255`, and `source` to the relay's LAN IP.
+If `255.255.255.255` doesn't reach your machines, set `broadcast` to the subnet broadcast and
+`source` to the relay's LAN IP.
 
 ## Set up the machines to wake
 
@@ -104,9 +136,11 @@ adapter MAC for the config.
 5. **Test** from the LAN first: put the PC to sleep, then `hopper-wake send <MAC>` from another
    machine. Then try from full shutdown.
 
-### Macs (Mac mini, MacBook Air)
+### Macs
 
 Macs wake from **sleep only**, never from shutdown. Leave them asleep rather than shut down.
+While the Mac mini is the relay it stays awake, so this only matters for the MacBook Air, or for
+the Mac mini if the relay later moves to another device.
 
 1. **Mac mini:** System Settings > Energy > turn on **Wake for network access**. Use Ethernet.
 2. **MacBook Air:** System Settings > Battery > Options > **Wake for network access** (only

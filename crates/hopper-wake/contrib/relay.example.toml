@@ -1,4 +1,5 @@
-# Hopper wake relay config. Copy to /etc/hopper/wake-relay.toml.
+# Hopper wake relay config.
+#   macOS: ~/.config/hopper/wake-relay.toml     Linux: /etc/hopper/wake-relay.toml
 
 # Listen address. Leave unset to use this device's own Tailscale IPv4 address.
 # The relay refuses any address outside the tailnet ranges.
@@ -9,23 +10,30 @@
 # Tailscale user this relay device is logged in as (the usual setup).
 # allowed_users = ["you@example.com"]
 
-# Broadcast address of your home LAN. 255.255.255.255 works on most single-subnet
-# home networks; use the subnet broadcast (e.g. 192.168.1.255) if it doesn't.
+# Path to the tailscale CLI. The default finds it on Linux and in the usual macOS
+# places (/usr/local/bin, Homebrew, or inside Tailscale.app).
+# tailscale = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+# Broadcast address of your home LAN. On a Mac, set this to your subnet broadcast
+# (your LAN IP with the last number as 255, e.g. 192.168.1.255): the all-ones
+# address 255.255.255.255 may not leave through the right interface.
 # broadcast = "192.168.1.255"
 # wol_port = 9
 
-# LAN address to send from, only needed if this device has several interfaces.
+# This device's own LAN IP to send from. Recommended on a Mac, and on any device
+# with several interfaces (Ethernet + Wi-Fi, VPNs).
 # source = "192.168.1.20"
 
-# One block per machine. Get the MAC of the wired adapter:
-#   Windows: `getmac /v` or `ipconfig /all` (Physical Address of the Ethernet adapter)
-#   macOS:   `ifconfig en0 | grep ether` (en0 is usually Ethernet on a Mac mini)
+# One block per machine to wake. Use the MAC of its wired adapter:
+#   Windows: `getmac /v` (Physical Address of the Ethernet connection)
+#   macOS:   `ifconfig en0 | grep ether`
 [[hosts]]
 name = "pc"
 mac = "AA-BB-CC-DD-EE-FF"
 note = "Win 10, wakes from sleep and shutdown"
 
-[[hosts]]
-name = "mac-mini"
-mac = "11:22:33:44:55:66"
-note = "sleep only"
+# The relay device itself is always on, so it doesn't need an entry.
+# [[hosts]]
+# name = "macbook-air"
+# mac = "11:22:33:44:55:66"
+# note = "sleep only, needs Ethernet adapter"

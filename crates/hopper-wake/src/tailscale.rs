@@ -51,7 +51,33 @@ pub struct SelfInfo {
     pub login: Option<String>,
 }
 
+/// Where the `tailscale` CLI usually lives on macOS. launchd jobs get a bare PATH
+/// (`/usr/bin:/bin:/usr/sbin:/sbin`), so a plain `tailscale` is rarely found there.
+const MACOS_CLI_PATHS: &[&str] = &[
+    "/usr/local/bin/tailscale",    // "Install CLI" from the Tailscale app
+    "/opt/homebrew/bin/tailscale", // Homebrew on Apple silicon
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale", // inside the app itself
+];
+
 impl TailscaleCli {
+    /// Uses `path` as given, except that the default `tailscale` is looked up in the usual
+    /// macOS install locations first.
+    pub fn new(path: &str) -> Self {
+        if path == "tailscale" && cfg!(target_os = "macos") {
+            if let Some(found) = MACOS_CLI_PATHS
+                .iter()
+                .find(|p| std::path::Path::new(p).exists())
+            {
+                return TailscaleCli {
+                    path: found.to_string(),
+                };
+            }
+        }
+        TailscaleCli {
+            path: path.to_string(),
+        }
+    }
+
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let out = Command::new(&self.path)
             .args(args)
