@@ -11,6 +11,8 @@
 - **Connect.** Enabled for online machines that can host. Until M1 streaming lands it opens a dialog with the address it will use.
 - **Settings.** Wake relay address (with a Check button), which relay entry wakes which machine (matched by name automatically), refresh interval, show every tailnet device, and light/dark/system theme. Saved to `client.json` in the OS config folder.
 
+The app uses the Hopper icon from `assets/icon` for its window, and `build.rs` embeds `hopper.ico` into the Windows exe.
+
 Run `cargo run -p hopper-client -- --demo` (or set `HOPPER_DEMO=1`) to try the UI with sample machines and no Tailscale or relay.
 
 ![Settings](img/client-settings.png)
@@ -30,4 +32,4 @@ Tailscale and wake-relay calls run on a Tokio worker thread (`backend.rs`); the 
 
 - iPhone: egui on iOS is not worth it; a phone client would be a separate SwiftUI app later (Phase 3).
 - Host status / tray UI on the host machines.
-- App bundle, icon and signing for macOS (`cargo bundle` or a small script) and a Windows installer.
+- macOS app bundle (using `assets/icon/hopper.icns`) and signing, and a Windows installer.

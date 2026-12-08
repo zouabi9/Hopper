@@ -4,8 +4,10 @@
 //! encodes it through Media Foundation (which uses NVENC on an RTX card) to
 //! `m0_capture.mp4`, timing every encoder submit.
 //!
-//! macOS: captures the main display with ScreenCaptureKit and reports how
-//! steadily frames arrive. Encoding with VideoToolbox is the next M0 step.
+//! macOS: captures the main display with ScreenCaptureKit at native
+//! resolution and hardware-encodes it with VideoToolbox to a raw
+//! `m0_capture.h264` (or `.hevc`) Annex B file, timing every encoder submit
+//! and the full submit-to-output encode latency.
 //!
 //! Usage: cargo run --release -p hopper-host --example m0_capture -- [seconds] [h264|hevc]
 //!
@@ -127,53 +129,134 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::fs::File;
+    use std::io::{BufWriter, Write};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use hopper_host::macos::capture::{self, Display};
+    use hopper_host::macos::encode::{Codec, EncoderConfig, EncoderEvent, VtEncoder};
     use hopper_host::stats::FrameStats;
-    use screencapturekit::prelude::*;
 
-    struct Handler(Arc<Mutex<FrameStats>>);
+    const FPS: u32 = 60;
 
-    impl SCStreamOutputTrait for Handler {
-        fn did_output_sample_buffer(&self, _sample: CMSampleBuffer, _of_type: SCStreamOutputType) {
-            if let Ok(mut stats) = self.0.lock() {
-                stats.frame_arrived(Instant::now());
-            }
-        }
+    #[derive(Default)]
+    struct Totals {
+        bytes: u64,
+        keyframes: u64,
+        dropped: u64,
+        errors: Vec<String>,
+        write_error: Option<std::io::Error>,
     }
 
-    pub fn run(duration: Duration, _hevc: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let content = SCShareableContent::get()?;
-        let display = content
-            .displays()
-            .into_iter()
-            .next()
-            .ok_or("no display found; is Screen Recording permission granted?")?;
-        let (width, height) = (display.width(), display.height());
-        println!("Capturing main display {width}x{height} for {}s (capture only)", duration.as_secs());
+    pub fn run(duration: Duration, hevc: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if !capture::ensure_permission() {
+            return Err("Screen Recording permission is missing. macOS should have opened a prompt: \
+                 allow your terminal app in System Settings > Privacy & Security > Screen & System Audio Recording, \
+                 then quit and reopen the terminal and run this again."
+                .into());
+        }
 
-        let filter = SCContentFilter::create()
-            .with_display(&display)
-            .with_excluding_windows(&[])
-            .build()?;
-        let config = SCStreamConfiguration::new()
-            .with_width(width)
-            .with_height(height)
-            .with_pixel_format(PixelFormat::BGRA);
+        let display = Display::get(0)?;
+        let codec = if hevc { Codec::Hevc } else { Codec::H264 };
+        let path = format!("m0_capture.{}", codec.extension());
+        // ~0.1 bits per pixel per frame: ~25 Mbps at 2560x1440@60, plenty for
+        // a desktop. Real streaming will adapt this to the network.
+        let bitrate = ((display.width as u64 * display.height as u64 * FPS as u64) / 10).min(80_000_000) as u32;
+        println!(
+            "Capturing display 1 of {} at {}x{} for {}s, hardware-encoding {:?} at {:.0} Mbps to {path}",
+            display.count,
+            display.width,
+            display.height,
+            duration.as_secs(),
+            codec,
+            bitrate as f64 / 1e6,
+        );
 
         let stats = Arc::new(Mutex::new(FrameStats::new()));
-        let mut stream = SCStream::new(&filter, &config)?;
-        stream.add_output_handler(Handler(stats.clone()), SCStreamOutputType::Screen)?;
-        stream.start_capture()?;
-        std::thread::sleep(duration);
-        stream.stop_capture()?;
+        let totals = Arc::new(Mutex::new(Totals::default()));
+        let file = Arc::new(Mutex::new(BufWriter::new(File::create(&path)?)));
 
-        let summary = stats.lock().map_err(|_| "stats lock poisoned")?.summary();
-        match summary {
-            Some(s) => println!("{s}"),
-            None => println!("Too few frames; move something on screen while it runs."),
+        let encoder = {
+            let (stats, totals, file) = (stats.clone(), totals.clone(), file.clone());
+            VtEncoder::new(
+                &EncoderConfig {
+                    width: display.width,
+                    height: display.height,
+                    fps: FPS,
+                    bitrate_bps: bitrate,
+                    codec,
+                    keyframe_interval_secs: 2,
+                },
+                move |event| {
+                    let mut t = totals.lock().unwrap();
+                    match event {
+                        EncoderEvent::Frame(f) => {
+                            stats.lock().unwrap().latency_took(f.latency);
+                            t.bytes += f.annexb.len() as u64;
+                            t.keyframes += f.keyframe as u64;
+                            if let Err(e) = file.lock().unwrap().write_all(&f.annexb) {
+                                t.write_error.get_or_insert(e);
+                            }
+                        }
+                        EncoderEvent::Dropped => t.dropped += 1,
+                        EncoderEvent::Error(e) => t.errors.push(e),
+                    }
+                },
+            )?
+        };
+        println!(
+            "encoder:         VideoToolbox hardware, low-latency rate control {}",
+            if encoder.low_latency() { "on" } else { "off" }
+        );
+        for w in encoder.warnings() {
+            eprintln!("warning: {w}");
         }
+        let encoder = Arc::new(encoder);
+
+        let mut capture = {
+            let (stats, totals, encoder) = (stats.clone(), totals.clone(), encoder.clone());
+            display.start(
+                FPS,
+                true,
+                Box::new(move |image, pts| {
+                    let now = Instant::now();
+                    let result = encoder.encode(image, pts);
+                    let mut s = stats.lock().unwrap();
+                    s.frame_arrived(now);
+                    s.work_took(now.elapsed());
+                    if let Err(e) = result {
+                        totals.lock().unwrap().errors.push(e.to_string());
+                    }
+                }),
+            )?
+        };
+
+        std::thread::sleep(duration);
+        capture.stop()?;
+        encoder.flush()?;
+        file.lock().unwrap().flush()?;
+
+        let summary = stats.lock().unwrap().summary();
+        match summary {
+            Some(s) => print!("\n{s}"),
+            None => println!("\nToo few frames; move something on screen while it runs."),
+        }
+        let t = totals.lock().unwrap();
+        println!(
+            "output:          {path}, {:.1} MB, {} keyframes, {} dropped by encoder, average {:.1} Mbps",
+            t.bytes as f64 / 1e6,
+            t.keyframes,
+            t.dropped,
+            t.bytes as f64 * 8.0 / duration.as_secs_f64() / 1e6,
+        );
+        if let Some(e) = &t.write_error {
+            return Err(format!("writing {path} failed: {e}").into());
+        }
+        if !t.errors.is_empty() {
+            eprintln!("{} encoder errors, first: {}", t.errors.len(), t.errors[0]);
+        }
+        println!("Play it with: ffplay {path}   (or open in VLC/IINA)");
         Ok(())
     }
 }
