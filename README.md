@@ -6,9 +6,9 @@ Hopper is a background **host** on each computer plus a desktop **client** that 
 
 ## Status
 
-M0 (capture and encode spike). See [docs/plan.md](docs/plan.md) for the spec and build plan, and [docs/m0-spike.md](docs/m0-spike.md) to run the spike.
+M1 (video stream). `hopper-host` streams a Windows or Mac screen, and the `hopper` client shows it with a stats overlay. See [docs/m1-streaming.md](docs/m1-streaming.md) to try it, and [docs/plan.md](docs/plan.md) for the spec and build plan.
 
-The client app (machine list, remote wake, settings) runs today: `cargo run -p hopper-client` (add `-- --demo` for sample data). See [docs/client-gui.md](docs/client-gui.md).
+The client app (machine list, remote wake, settings, sessions) runs with `cargo run --release -p hopper-client` (add `-- --demo` for sample data). See [docs/client-gui.md](docs/client-gui.md).
 
 ## How it works
 
@@ -50,13 +50,15 @@ Client (Windows/macOS)  ── QUIC over Tailscale (WireGuard, direct or DERP) �
 ```
 hopper/
   crates/
-    hopper-proto/    # wire messages shared by host and client
+    hopper-proto/    # wire messages shared by host and client, Annex B helpers
+    hopper-stream/   # QUIC session transport: control stream, video datagrams, loss recovery
     hopper-host/     # capture, encode, input injection, service, wake relay
       examples/m0_capture.rs   # M0 spike
-    hopper-client/   # `hopper` app: egui UI (machines, wake, settings); later decode, render, input
+    hopper-client/   # `hopper` app: egui UI (machines, wake, settings), decode, render, stats
   docs/
     plan.md          # spec and build plan
     m0-spike.md      # how to run M0 and where to record results
+    m1-streaming.md  # M1 streaming and how to test it
     client-gui.md    # the client app and why egui
 ```
 
@@ -65,7 +67,8 @@ hopper/
 ```
 cargo build --workspace
 cargo test --workspace
-cargo run --release -p hopper-host --example m0_capture -- 10 h264
+cargo run --release -p hopper-host                    # stream this screen to your tailnet
+cargo run --release -p hopper-client                  # the app; Connect opens a session
 ```
 
 macOS builds need Xcode (ScreenCaptureKit bindings compile a Swift bridge).

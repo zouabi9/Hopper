@@ -16,6 +16,38 @@ pub enum Theme {
     Dark,
 }
 
+/// Largest stream the client asks hosts for. Hosts scale down to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamSize {
+    #[default]
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "1440p")]
+    P1440,
+    /// The host's full resolution.
+    Native,
+}
+
+impl StreamSize {
+    /// (max width, max height); 0 = no limit.
+    pub fn limits(self) -> (u32, u32) {
+        match self {
+            StreamSize::P1080 => (1920, 1080),
+            StreamSize::P1440 => (2560, 1440),
+            StreamSize::Native => (0, 0),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StreamSize::P1080 => "1080p",
+            StreamSize::P1440 => "1440p",
+            StreamSize::Native => "Native",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -29,6 +61,12 @@ pub struct Settings {
     /// not listed are matched to a relay host with the same name.
     pub wake_names: BTreeMap<String, String>,
     pub theme: Theme,
+    /// Largest stream to ask for.
+    pub stream_size: StreamSize,
+    /// Highest frame rate to ask for.
+    pub max_fps: u32,
+    /// Show the stats overlay when a session starts.
+    pub show_stats: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +77,9 @@ impl Default for Settings {
             show_all_devices: false,
             wake_names: BTreeMap::new(),
             theme: Theme::System,
+            stream_size: StreamSize::P1080,
+            max_fps: 60,
+            show_stats: true,
         }
     }
 }

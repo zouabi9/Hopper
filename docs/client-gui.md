@@ -8,8 +8,8 @@
 
 - **Machines.** Your own Windows and macOS machines from the local Tailscale API (`hopper-tailscale`), with online status, OS, Tailscale address and path: *Direct* (green), *Relay* or *Peer relay* (amber, adds latency) or *Idle* (no traffic yet). Offline machines show when they were last seen. Refreshes every 5 s by default.
 - **Wake.** Offline machines the wake relay knows get a Wake button. It asks the `hopper-wake` relay to send the magic packet, then shows "Waking…" until the machine comes online (or 2 minutes pass).
-- **Connect.** Enabled for online machines that can host. Until M1 streaming lands it opens a dialog with the address it will use.
-- **Settings.** Wake relay address (with a Check button), which relay entry wakes which machine (matched by name automatically), refresh interval, show every tailnet device, and light/dark/system theme. Saved to `client.json` in the OS config folder.
+- **Connect.** Enabled for online machines that can host. Opens a session view of that machine's screen with a stats overlay (see [m1-streaming.md](m1-streaming.md)). `--connect 100.x.y.z` connects straight away.
+- **Settings.** Stream size and frame rate, stats overlay on/off, wake relay address (with a Check button), which relay entry wakes which machine (matched by name automatically), refresh interval, show every tailnet device, and light/dark/system theme. Saved to `client.json` in the OS config folder.
 
 The app uses the Hopper icon from `assets/icon` for its window, and `build.rs` embeds `hopper.ico` into the Windows exe.
 
