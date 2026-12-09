@@ -27,6 +27,11 @@ fn setup<E: std::fmt::Display>(e: E) -> Error {
     Error::Setup(e.to_string())
 }
 
+/// Bytes of datagrams QUIC may hold while congestion control lets them out.
+/// The host keeps far less than this queued (see `FrameSink::send`); the
+/// headroom is for keyframes, which are always sent.
+pub(crate) const DATAGRAM_SEND_BUFFER: usize = 2 << 20;
+
 /// Transport tuned for live video: big datagram buffers, keepalives so a
 /// dead peer is noticed in seconds, and a larger initial congestion window so
 /// the first keyframe doesn't crawl through slow start.
@@ -37,7 +42,7 @@ fn transport() -> Arc<TransportConfig> {
     t.datagram_receive_buffer_size(Some(8 << 20));
     // Kept modest on purpose: on a congested link a deep queue only adds
     // latency. The sender skips frames that don't fit and sends a keyframe.
-    t.datagram_send_buffer_size(2 << 20);
+    t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     let mut cubic = quinn::congestion::CubicConfig::default();
     cubic.initial_window(512 * 1024);
     t.congestion_controller_factory(Arc::new(cubic));
