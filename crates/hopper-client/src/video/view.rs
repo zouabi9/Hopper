@@ -45,6 +45,10 @@ pub struct VideoView {
     replaced: Window,
     replaced_seen: u64,
     last_shown: Option<Instant>,
+    /// UI passes (one per call to `show`) and the CPU time eframe reports
+    /// for each, to tell a slow UI from one that isn't woken often enough.
+    passes: Window,
+    pass_cpu_ms: Window,
     /// The window was resized to the stream once.
     sized: bool,
 }
@@ -138,6 +142,10 @@ impl VideoView {
         path: Option<(PathQuality, String)>,
     ) -> Action {
         let now = Instant::now();
+        self.passes.push(now, 1.0);
+        if let Some(cpu) = frame.info().cpu_usage {
+            self.pass_cpu_ms.push(now, cpu as f64 * 1000.0);
+        }
         let replaced = vs.decode_stats().replaced;
         if replaced > self.replaced_seen {
             self.replaced
@@ -343,6 +351,16 @@ impl VideoView {
                     let (avg, max) = vs.arrival_gaps();
                     format!("gap avg {} max {}", opt_ms(avg), opt_ms(max))
                 },
+                None,
+            ),
+            (
+                "UI".into(),
+                format!(
+                    "{} passes/s · cpu avg {} max {}",
+                    self.passes.count(now),
+                    ms(&self.pass_cpu_ms),
+                    opt_ms(self.pass_cpu_ms.max())
+                ),
                 None,
             ),
             (
