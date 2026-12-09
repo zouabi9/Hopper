@@ -14,11 +14,13 @@ path = "src/main.rs"
 default = ["software"]
 # OpenH264 software decoding for Windows and Linux clients. Off only for
 # cross-compiled type checks.
-software = ["dep:openh264"]
+software = ["dep:openh264", "hopper-host/software"]
 
 [dependencies]
 hopper-proto.workspace = true
 hopper-stream.workspace = true
+# The app hosts too: Settings › "Let other machines control this one", or `hopper --host`.
+hopper-host = { path = "../hopper-host", default-features = false }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4"
 openh264 = { version = "0.9", optional = true }
@@ -28,7 +30,7 @@ eframe = "0.38"
 serde.workspace = true
 serde_json = "1"
 directories = "6"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "signal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
 };
+use hopper_host::service::{HostConfig, HostHandle, HostStatus};
 use hopper_tailscale::{Device, OsKind};
 use hopper_wake::protocol::HostInfo;
 
@@ -53,6 +54,10 @@ pub struct HopperApp {
     view: VideoView,
     /// `--connect ADDR`: open a session to this address at startup.
     connect_arg: Option<std::net::SocketAddr>,
+    /// The in-process host, running while `settings.host_enabled` is on.
+    host: Option<HostHandle>,
+    /// "Quit Hopper" was pressed: let the window close even while hosting.
+    quitting: bool,
 }
 
 impl HopperApp {
@@ -91,6 +96,8 @@ impl HopperApp {
             video: None,
             view: VideoView::new(true),
             connect_arg: connect,
+            host: None,
+            quitting: false,
         };
         app.refresh();
         app.ask_relay_hosts();
@@ -145,6 +152,66 @@ impl HopperApp {
         });
     }
 
+    /// Starts or stops the in-process host to match the setting.
+    fn sync_host(&mut self, ctx: &egui::Context) {
+        let want = self.settings.host_enabled && !self.demo;
+        if want && self.host.is_none() {
+            let ctx = ctx.clone();
+            self.host = Some(HostHandle::start(HostConfig::default(), move || ctx.request_repaint()));
+        } else if !want && let Some(h) = self.host.take() {
+            h.stop();
+        }
+    }
+
+    /// While hosting, the close button minimizes the window so the machine
+    /// stays reachable. Quit from the status bar (or Cmd+Q on macOS).
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        let keep = self.host.is_some() && self.settings.keep_hosting_when_closed && !self.quitting;
+        if keep && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// (dot colour, one-line status, longer hint) for the host.
+    fn host_summary(&self) -> Option<(Color32, String, Option<String>)> {
+        if self.demo && self.settings.host_enabled {
+            return Some((AMBER, "Hosting is off in demo mode".into(), None));
+        }
+        let status = self.host.as_ref()?.status();
+        Some(match status {
+            HostStatus::Starting => (AMBER, "Starting host…".into(), None),
+            HostStatus::Listening { addr, name } => (
+                GREEN,
+                format!("Hosting as {name}"),
+                Some(format!(
+                    "Your other machines can connect to this one (listening on {addr}). \
+                     Only devices signed in to your Tailscale account are let in."
+                )),
+            ),
+            HostStatus::NeedsPermission => (
+                RED,
+                "Host needs Screen Recording permission".into(),
+                Some(
+                    "Allow Hopper in System Settings › Privacy & Security › Screen Recording, \
+                     then quit and reopen Hopper."
+                        .into(),
+                ),
+            ),
+            HostStatus::Failed(e) => (
+                RED,
+                "Host not running".into(),
+                Some(format!("{e}\nRetrying every 10 seconds.")),
+            ),
+            HostStatus::Stopped => (Color32::GRAY, "Host stopped".into(), None),
+        })
+    }
+
     fn persist_settings(&mut self) {
         if self.settings == self.saved_settings {
             return;
@@ -191,7 +258,7 @@ impl HopperApp {
         });
     }
 
-    fn status_bar(&self, ui: &mut Ui) {
+    fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             match &self.tailnet {
                 None => {
@@ -215,12 +282,29 @@ impl HopperApp {
                     ui.label(text);
                 }
             }
+            if let Some((color, text, hint)) = self.host_summary() {
+                ui.separator();
+                dot(ui, color);
+                let resp = ui.label(text);
+                if let Some(h) = hint {
+                    resp.on_hover_text(h);
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .small()
                         .weak(),
                 );
+                if self.host.is_some()
+                    && self.settings.keep_hosting_when_closed
+                    && ui
+                        .small_button("Quit Hopper")
+                        .on_hover_text("Stop hosting and quit. Closing the window only minimizes it while hosting.")
+                        .clicked()
+                {
+                    self.quit(ui.ctx());
+                }
             });
         });
     }
@@ -442,6 +526,8 @@ impl HopperApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(640.0);
 
+            self.host_settings(ui);
+
             section(ui, "Wake relay");
             ui.label(
                 RichText::new(
@@ -546,6 +632,39 @@ impl HopperApp {
         });
     }
 
+    fn host_settings(&mut self, ui: &mut Ui) {
+        section(ui, "This machine");
+        let weak = ui.visuals().weak_text_color();
+        ui.checkbox(&mut self.settings.host_enabled, "Let my other machines control this one");
+        if !hopper_host::service::SCREEN_SUPPORTED {
+            ui.label(RichText::new("Hosting needs Windows or macOS; this OS can only connect out.").color(AMBER));
+        }
+        ui.label(
+            RichText::new(
+                "Hopper serves this screen while it's running. Only devices signed in to your \
+                 Tailscale account can connect. On a Mac, the first time asks for Screen Recording \
+                 permission.",
+            )
+            .color(weak),
+        );
+        if let Some((color, text, hint)) = self.host_summary() {
+            ui.horizontal(|ui| {
+                dot(ui, color);
+                ui.label(text);
+            });
+            if let Some(h) = hint {
+                ui.label(RichText::new(h).color(weak));
+            }
+        }
+        ui.add_enabled(
+            self.settings.host_enabled,
+            egui::Checkbox::new(
+                &mut self.settings.keep_hosting_when_closed,
+                "Keep hosting when the window is closed (it minimizes instead)",
+            ),
+        );
+    }
+
     fn wake_mapping(&mut self, ui: &mut Ui) {
         let Some(Ok(hosts)) = &self.relay_hosts else { return };
         let Some(Ok(snap)) = &self.tailnet else { return };
@@ -599,6 +718,8 @@ impl HopperApp {
 impl eframe::App for HopperApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.handle_events();
+        self.sync_host(ui.ctx());
+        self.handle_close(ui.ctx());
 
         if let Some(addr) = self.connect_arg.take() {
             self.open(ui.ctx(), String::new(), addr.to_string(), addr);
