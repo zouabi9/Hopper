@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hopper_proto::{Codec, DEFAULT_PORT};
-use hopper_stream::host::{AllowAll, Authorize, Source};
+use hopper_stream::host::{AllowAll, Authorize, Source, Viewers};
 use hopper_tailscale::{Authorizer, LocalClient, Policy};
 use tokio::sync::oneshot;
 
@@ -181,9 +181,11 @@ fn check_permission(config: &HostConfig) -> bool {
     true
 }
 
-/// Serves until `shutdown` finishes. `status` hears each change.
+/// Serves until `shutdown` finishes. `status` hears each change, and
+/// `viewers` shows who is connected.
 pub async fn run(
     config: HostConfig,
+    viewers: Viewers,
     status: impl Fn(HostStatus),
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), String> {
@@ -250,9 +252,10 @@ pub async fn run(
         name: name.clone(),
     });
     tokio::select! {
-        _ = hopper_stream::host::serve(endpoint.clone(), name, auth, source) => {}
+        _ = hopper_stream::host::serve_with(endpoint.clone(), name, auth, source, viewers.clone()) => {}
         _ = shutdown => log::info!("host stopping"),
     }
+    viewers.disconnect();
     endpoint.close(hopper_stream::close::DONE, b"host shutting down");
     // Let the close reach the client before the runtime goes away.
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -267,17 +270,26 @@ const RETRY: Duration = Duration::from_secs(10);
 /// stops it.
 pub struct HostHandle {
     status: Arc<Mutex<HostStatus>>,
+    viewers: Viewers,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HostHandle {
     /// Starts hosting in the background, retrying while it can't start.
-    /// `changed` runs after every status change (the app repaints).
+    /// `changed` runs after every status change and when someone connects
+    /// or leaves (the app repaints).
     pub fn start(config: HostConfig, changed: impl Fn() + Send + Sync + 'static) -> HostHandle {
+        let changed = Arc::new(changed);
+        let viewers = Viewers::default();
+        {
+            let changed = changed.clone();
+            viewers.on_change(move || changed());
+        }
         let status = Arc::new(Mutex::new(HostStatus::Starting));
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let shared = status.clone();
+        let run_viewers = viewers.clone();
         let thread = std::thread::Builder::new()
             .name("hopper-host".into())
             .spawn(move || {
@@ -298,7 +310,7 @@ impl HostHandle {
                         let stopped = async {
                             let _ = (&mut stop_rx).await;
                         };
-                        match run(config, &set, stopped).await {
+                        match run(config, run_viewers.clone(), &set, stopped).await {
                             Ok(()) => break,
                             Err(e) => {
                                 log::warn!("host: {e}");
@@ -322,6 +334,7 @@ impl HostHandle {
             .expect("spawn host thread");
         HostHandle {
             status,
+            viewers,
             stop: Some(stop_tx),
             thread: Some(thread),
         }
@@ -329,6 +342,11 @@ impl HostHandle {
 
     pub fn status(&self) -> HostStatus {
         self.status.lock().expect("status lock").clone()
+    }
+
+    /// Who is connected, and a way to end their session.
+    pub fn viewers(&self) -> &Viewers {
+        &self.viewers
     }
 
     /// Stops the host and waits for it to let go of its port.

@@ -62,4 +62,6 @@ pub mod close {
     pub const HOST_ERROR: VarInt = VarInt::from_u32(3);
     /// Incompatible protocol version.
     pub const VERSION: VarInt = VarInt::from_u32(4);
+    /// Someone at the host ended the session.
+    pub const KICKED: VarInt = VarInt::from_u32(5);
 }
