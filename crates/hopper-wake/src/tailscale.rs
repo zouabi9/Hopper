@@ -79,8 +79,14 @@ impl TailscaleCli {
     }
 
     fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        let out = Command::new(&self.path)
-            .args(args)
+        let mut cmd = Command::new(&self.path);
+        cmd.args(args);
+        // The CLI inside Tailscale.app decides it was opened from Finder, and tries to start the
+        // GUI instead of answering, when SHLVL is unset (as under launchd). Say we're a shell.
+        if std::env::var_os("SHLVL").is_none() {
+            cmd.env("SHLVL", "1");
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("running `{} {}`: {e}", self.path, args.join(" ")))?;
         if !out.status.success() {
