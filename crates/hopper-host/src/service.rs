@@ -188,6 +188,12 @@ pub async fn run(
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), String> {
     status(HostStatus::Starting);
+    #[cfg(windows)]
+    {
+        // Once per process: sessions come and go, the MTA has to stay.
+        static MTA: std::sync::Once = std::sync::Once::new();
+        MTA.call_once(crate::win::keep_mta_alive);
+    }
     if !check_permission(&config) {
         status(HostStatus::NeedsPermission);
         return Err("Screen Recording permission is needed: allow Hopper in System Settings › \
