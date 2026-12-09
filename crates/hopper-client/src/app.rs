@@ -34,7 +34,26 @@ enum WakeState {
     /// The relay sent the packet; waiting for the machine to show up online.
     Sent { at: Instant },
     Failed(String),
+    /// The packet went out but the machine never came online.
+    NoShow,
 }
+
+/// Looking for the wake relay among your machines, when none is set.
+#[derive(Clone, PartialEq, Eq)]
+enum RelaySearch {
+    NotTried,
+    Searching,
+    /// Found on this machine (name).
+    Found(String),
+    NotFound,
+}
+
+/// Shown when a wake doesn't bring a machine back.
+const WAKE_HELP: &str = "The relay sent the wake packet, but the machine hasn't come back on \
+Tailscale. Wake-on-LAN almost always needs a wired (Ethernet) connection: most Wi-Fi adapters \
+can't wake a sleeping PC, and none can wake one that's shut down. Also check that Wake-on-LAN \
+is on in the BIOS and in the network adapter's settings, and that Windows Fast Startup is off \
+(see the hopper-wake README).";
 
 /// How long to keep saying "waking" before giving up on a machine coming online.
 const WAKE_WAIT: Duration = Duration::from_secs(120);
@@ -52,6 +71,7 @@ pub struct HopperApp {
     relay_hosts: Option<Result<Vec<HostInfo>, String>>,
     relay_asked: Option<String>,
     wakes: HashMap<String, WakeState>,
+    relay_search: RelaySearch,
     video: Option<VideoSession>,
     view: VideoView,
     /// `--connect ADDR`: open a session to this address at startup.
@@ -129,6 +149,7 @@ impl HopperApp {
             relay_hosts: None,
             relay_asked: None,
             wakes: HashMap::new(),
+            relay_search: RelaySearch::NotTried,
             video: None,
             view: VideoView::new(&Settings::default()),
             connect_arg: connect,
@@ -163,6 +184,24 @@ impl HopperApp {
         self.backend.send(Command::ListRelayHosts { relay });
     }
 
+    /// Asks each of your other online machines whether it runs the wake
+    /// relay. Macs first: the relay usually lives on the Mac mini.
+    fn find_relay(&mut self) {
+        let Some(Ok(snap)) = &self.tailnet else { return };
+        let mut devices: Vec<&Device> = snap
+            .devices
+            .iter()
+            .filter(|d| d.online && !d.is_self && d.owned_by_me)
+            .collect();
+        devices.sort_by_key(|d| d.os != OsKind::MacOs);
+        let candidates = devices
+            .iter()
+            .filter_map(|d| Some((d.connect_ip()?.to_string(), d.name.clone())))
+            .collect();
+        self.relay_search = RelaySearch::Searching;
+        self.backend.send(Command::FindRelay { candidates });
+    }
+
     fn handle_events(&mut self) {
         let events: Vec<Event> = self.backend.poll().collect();
         for ev in events {
@@ -176,9 +215,25 @@ impl HopperApp {
                             }
                         }
                     }
+                    let first_ok = r.is_ok();
                     self.tailnet = Some(r);
+                    if first_ok
+                        && self.settings.wake_relay.trim().is_empty()
+                        && self.relay_search == RelaySearch::NotTried
+                    {
+                        self.find_relay();
+                    }
                 }
                 Event::RelayHosts(r) => self.relay_hosts = Some(r),
+                Event::RelayFound(found) => match found {
+                    Some((addr, name, hosts)) => {
+                        self.settings.wake_relay = addr.clone();
+                        self.relay_asked = Some(addr);
+                        self.relay_hosts = Some(Ok(hosts));
+                        self.relay_search = RelaySearch::Found(name);
+                    }
+                    None => self.relay_search = RelaySearch::NotFound,
+                },
                 Event::Woke { device, result } => {
                     let state = match result {
                         Ok(_) => WakeState::Sent { at: Instant::now() },
@@ -190,10 +245,11 @@ impl HopperApp {
                 }
             }
         }
-        self.wakes.retain(|_, w| match w {
-            WakeState::Sent { at } => at.elapsed() < WAKE_WAIT,
-            _ => true,
-        });
+        for w in self.wakes.values_mut() {
+            if matches!(w, WakeState::Sent { at } if at.elapsed() >= WAKE_WAIT) {
+                *w = WakeState::NoShow;
+            }
+        }
     }
 
     /// Starts or stops the in-process host to match the setting.
@@ -487,7 +543,7 @@ impl HopperApp {
                 ui,
                 AMBER,
                 "Wake relay not reachable",
-                &format!("{e}\nWake buttons are hidden until it answers. Check it in Settings."),
+                &format!("{e}\nWake buttons are off until it answers. Check it in Settings."),
             );
         }
 
@@ -580,15 +636,21 @@ impl HopperApp {
                         if resp.clicked() {
                             self.start_session(ui.ctx(), d);
                         }
-                        if let Some(host) = wake_name.filter(|_| !d.is_self && !d.online) {
-                            let busy = matches!(self.wakes.get(&d.stable_id), Some(WakeState::Sending));
-                            let resp = ui
-                                .add_enabled(!busy, egui::Button::new("⏻ Wake").min_size(vec2(80.0, 30.0)))
-                                .on_hover_text(format!(
-                                    "Ask the wake relay at {} to send a Wake-on-LAN packet to \"{host}\"",
-                                    self.settings.wake_relay
-                                ));
-                            if resp.clicked() {
+                        if let Some(wake) = self.wake_button(d, wake_name) {
+                            let busy = matches!(
+                                self.wakes.get(&d.stable_id),
+                                Some(WakeState::Sending | WakeState::Sent { .. })
+                            );
+                            let btn = egui::Button::new("⏻ Wake").min_size(vec2(80.0, 30.0));
+                            let resp = ui.add_enabled(wake.host.is_some() && !busy, btn);
+                            let resp = if wake.host.is_some() {
+                                resp.on_hover_text(&wake.tip).on_disabled_hover_text("Waking…")
+                            } else {
+                                resp.on_disabled_hover_text(&wake.tip)
+                            };
+                            if resp.clicked()
+                                && let Some(host) = wake.host
+                            {
                                 self.wakes.insert(d.stable_id.clone(), WakeState::Sending);
                                 self.backend.send(Command::Wake {
                                     device: d.stable_id.clone(),
@@ -602,6 +664,47 @@ impl HopperApp {
             });
     }
 
+    /// The Wake button for an offline machine of yours: enabled with the
+    /// relay entry to wake, or disabled with the reason.
+    fn wake_button(&self, d: &Device, wake_name: Option<String>) -> Option<WakeButton> {
+        if d.is_self || d.online || !d.owned_by_me || !d.os.can_host() {
+            return None;
+        }
+        let relay = self.settings.wake_relay.trim();
+        let off = |tip: String| Some(WakeButton { host: None, tip });
+        if relay.is_empty() {
+            return off(match self.relay_search {
+                RelaySearch::Searching => "Looking for the wake relay on your tailnet…".into(),
+                _ => "No wake relay found. Set one up in Settings › Wake relay.".into(),
+            });
+        }
+        match &self.relay_hosts {
+            None => off("Asking the wake relay…".into()),
+            Some(Err(e)) => off(format!("The wake relay at {relay} isn't answering: {e}")),
+            Some(Ok(hosts)) => match wake_name {
+                None => off(format!(
+                    "The wake relay at {relay} has no entry for {}. Add its MAC address to \
+                     wake-relay.toml on the relay, or pick an entry in Settings › Wake relay.",
+                    d.name
+                )),
+                Some(host) => {
+                    let note = hosts
+                        .iter()
+                        .find(|h| h.name == host)
+                        .and_then(|h| h.note.clone())
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default();
+                    Some(WakeButton {
+                        tip: format!(
+                            "Ask the wake relay at {relay} to send a Wake-on-LAN packet to \"{host}\"{note}"
+                        ),
+                        host: Some(host),
+                    })
+                }
+            },
+        }
+    }
+
     fn wake_status(&self, ui: &mut Ui, d: &Device) {
         match self.wakes.get(&d.stable_id) {
             Some(WakeState::Sending) => {
@@ -610,11 +713,18 @@ impl HopperApp {
             }
             Some(WakeState::Sent { at }) if !d.online => {
                 ui.spinner();
-                ui.label(format!("Waking… {}s", at.elapsed().as_secs()));
+                ui.label(format!("Waking… {}s", at.elapsed().as_secs())).on_hover_text(
+                    "The wake packet went out. A PC usually rejoins Tailscale 10 to 40 seconds \
+                     after waking from sleep, longer from shutdown.",
+                );
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
             Some(WakeState::Failed(e)) => {
                 ui.label(RichText::new("Wake failed").color(RED)).on_hover_text(e);
+            }
+            Some(WakeState::NoShow) if !d.online => {
+                ui.label(RichText::new("Didn't wake up").color(AMBER))
+                    .on_hover_text(WAKE_HELP);
             }
             _ => {}
         }
@@ -686,7 +796,7 @@ impl HopperApp {
             ui.label(
                 RichText::new(
                     "The always-on machine that sends Wake-on-LAN packets for you (the Mac mini). \
-                     Use its Tailscale name or IP; the port defaults to 9009.",
+                     Use its Tailscale name or IP; the port defaults to 9009, or press Find.",
                 )
                 .color(ui.visuals().weak_text_color()),
             );
@@ -697,14 +807,41 @@ impl HopperApp {
                         .desired_width(260.0),
                 );
                 let check = ui.button("Check").clicked();
+                let searching = self.relay_search == RelaySearch::Searching;
+                if ui
+                    .add_enabled(!searching, egui::Button::new("Find"))
+                    .on_hover_text("Ask each of your other machines whether it runs the wake relay")
+                    .clicked()
+                {
+                    self.find_relay();
+                }
                 if check || (edit.lost_focus() && self.relay_asked.as_deref() != Some(self.settings.wake_relay.trim())) {
                     self.relay_hosts = None;
                     self.ask_relay_hosts();
                 }
             });
+            match &self.relay_search {
+                RelaySearch::Searching => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Looking for the relay on your machines…");
+                    });
+                }
+                RelaySearch::Found(name) => {
+                    ui.label(format!("Found the relay on {name}."));
+                }
+                RelaySearch::NotFound => {
+                    ui.colored_label(
+                        AMBER,
+                        "None of your online machines answered as a wake relay. Set one up with \
+                         the hopper-wake README, then press Find.",
+                    );
+                }
+                RelaySearch::NotTried => {}
+            }
             match (&self.relay_hosts, self.settings.wake_relay.trim().is_empty()) {
                 (_, true) => {
-                    ui.label("No relay set: Wake buttons are hidden.");
+                    ui.label("No relay set: Wake buttons are off.");
                 }
                 (None, false) => {
                     ui.horizontal(|ui| {
@@ -727,6 +864,13 @@ impl HopperApp {
             }
 
             self.wake_mapping(ui);
+            ui.label(
+                RichText::new(
+                    "Wake-on-LAN needs the sleeping machine on a wired (Ethernet) connection in \
+                     almost every case. A PC on Wi-Fi usually can't be woken this way.",
+                )
+                .color(ui.visuals().weak_text_color()),
+            );
 
             section(ui, "Streaming");
             ui.horizontal(|ui| {
@@ -986,6 +1130,12 @@ impl eframe::App for HopperApp {
             });
         self.persist_settings();
     }
+}
+
+struct WakeButton {
+    /// Relay entry to wake; `None` = disabled.
+    host: Option<String>,
+    tip: String,
 }
 
 fn apply_theme(ctx: &egui::Context, theme: Theme) {

@@ -19,6 +19,8 @@ pub enum Command {
     Refresh,
     /// Ask the relay which hosts it can wake.
     ListRelayHosts { relay: String },
+    /// Look for a wake relay among these addresses (your other machines).
+    FindRelay { candidates: Vec<(String, String)> },
     /// Ask the relay to wake `host`; `device` is the stable ID it belongs to.
     Wake {
         device: String,
@@ -30,6 +32,8 @@ pub enum Command {
 pub enum Event {
     Tailnet(Result<Snapshot, String>),
     RelayHosts(Result<Vec<HostInfo>, String>),
+    /// (address, machine name, hosts) of the relay found, if any.
+    RelayFound(Option<(String, String, Vec<HostInfo>)>),
     Woke {
         device: String,
         result: Result<String, String>,
@@ -90,6 +94,25 @@ impl Backend {
                                         wake::ask(&relay, &Request::List).await.map(|r| r.hosts)
                                     };
                                     send(Event::RelayHosts(r));
+                                });
+                            }
+                            Command::FindRelay { candidates } => {
+                                let send = send.clone();
+                                tokio::spawn(async move {
+                                    let found = if demo_mode {
+                                        Some(("100.101.0.4".into(), "mac-mini".into(), demo::relay_hosts()))
+                                    } else {
+                                        let addrs = candidates.iter().map(|(a, _)| a.clone()).collect();
+                                        wake::find(addrs).await.map(|(addr, hosts)| {
+                                            let name = candidates
+                                                .iter()
+                                                .find(|(a, _)| *a == addr)
+                                                .map(|(_, n)| n.clone())
+                                                .unwrap_or_default();
+                                            (addr, name, hosts)
+                                        })
+                                    };
+                                    send(Event::RelayFound(found));
                                 });
                             }
                             Command::Wake {
