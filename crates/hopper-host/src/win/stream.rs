@@ -15,7 +15,7 @@ use hopper_stream::clock;
 use hopper_stream::host::{FrameSink, Source, Started, VideoFrame};
 use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
-use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
 use windows_capture::monitor::Monitor;
 use windows_capture::settings::{
     ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
@@ -168,14 +168,53 @@ impl Source for WinSource {
             last: Mutex::new(None),
         });
 
-        let settings = Settings::new(
-            monitor,
-            CursorCaptureSettings::WithCursor,
-            DrawBorderSettings::WithoutBorder,
-            SecondaryWindowSettings::Default,
+        // Windows 10 can't turn off the yellow capture border or set a
+        // minimum update interval (both need Windows 11); asking for either
+        // there makes capture refuse to start, so only ask where supported.
+        type Check = fn() -> Result<bool, windows_capture::graphics_capture_api::Error>;
+        let supported = |check: Check, what: &str| match check() {
+            Ok(true) => true,
+            Ok(false) => {
+                log::info!("{what} isn't supported on this Windows version");
+                false
+            }
+            Err(e) => {
+                log::warn!("checking {what} support: {e}");
+                false
+            }
+        };
+        let border = if supported(
+            GraphicsCaptureApi::is_border_settings_supported,
+            "hiding the capture border",
+        ) {
+            DrawBorderSettings::WithoutBorder
+        } else {
+            DrawBorderSettings::Default
+        };
+        let interval = if supported(
+            GraphicsCaptureApi::is_minimum_update_interval_supported,
+            "a minimum capture interval",
+        ) {
             MinimumUpdateIntervalSettings::Custom(Duration::from_micros(
                 1_000_000 / params.fps as u64,
-            )),
+            ))
+        } else {
+            MinimumUpdateIntervalSettings::Default
+        };
+        let cursor = if supported(
+            GraphicsCaptureApi::is_cursor_settings_supported,
+            "cursor capture settings",
+        ) {
+            CursorCaptureSettings::WithCursor
+        } else {
+            CursorCaptureSettings::Default
+        };
+        let settings = Settings::new(
+            monitor,
+            cursor,
+            border,
+            SecondaryWindowSettings::Default,
+            interval,
             DirtyRegionSettings::Default,
             ColorFormat::Bgra8,
             shared.clone(),
