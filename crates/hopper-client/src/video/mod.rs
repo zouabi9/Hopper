@@ -1,5 +1,12 @@
-//! A live session: connect, decode on a background thread, hand the newest
-//! picture to the UI, and keep the numbers for the stats overlay.
+//! A live session: connect, decode on a background thread, hand pictures to
+//! the UI through a short playout queue, and keep the numbers for the stats
+//! overlay.
+//!
+//! Playout: frames don't arrive evenly (Wi-Fi in particular delivers them in
+//! bursts), so decoded pictures wait in a queue of at most [`PLAYOUT_MAX`]
+//! and the UI takes one per frame interval. A burst of two is then shown
+//! 16 ms apart instead of the first being replaced by the second. When the
+//! queue is full the oldest is dropped, so latency stays bounded.
 
 pub mod decode;
 pub mod view;
@@ -8,6 +15,7 @@ mod vt;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -19,6 +27,10 @@ use hopper_stream::client::{self, NetStats, ReceivedFrame, Session};
 use hopper_stream::clock;
 
 pub use decode::{Picture, PixelFormat};
+
+/// Decoded pictures that may wait to be shown. Two covers a typical Wi-Fi
+/// burst; more would only add latency.
+const PLAYOUT_MAX: usize = 2;
 
 /// A decoded frame waiting to be shown.
 pub struct Decoded {
@@ -41,14 +53,18 @@ pub struct DecodeStats {
     pub decoder: String,
     pub decoded: u64,
     pub errors: u64,
-    /// Decoded frames replaced before the UI drew them.
+    /// Decoded frames dropped from a full playout queue, never shown.
     pub replaced: u64,
     pub last_error: Option<String>,
 }
 
 struct Shared {
     state: Mutex<State>,
-    latest: Mutex<Option<Decoded>>,
+    queue: Mutex<VecDeque<Decoded>>,
+    /// Session frame rate once streaming; 0 before.
+    fps: AtomicU32,
+    /// Gaps between frames arriving from the network, in ms.
+    arrivals: Mutex<Window>,
     stats: Mutex<DecodeStats>,
     session: Mutex<Option<Arc<Session>>>,
 }
@@ -80,7 +96,9 @@ impl VideoSession {
     ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::Connecting),
-            latest: Mutex::new(None),
+            queue: Mutex::new(VecDeque::new()),
+            fps: AtomicU32::new(0),
+            arrivals: Mutex::new(Window::default()),
             stats: Mutex::new(DecodeStats::default()),
             session: Mutex::new(None),
         });
@@ -115,6 +133,7 @@ impl VideoSession {
                             welcome.host_name,
                             welcome.encoder
                         );
+                        shared.fps.store(welcome.fps, Ordering::Release);
                         *shared.session.lock().expect("lock") = Some(session.clone());
                         *shared.state.lock().expect("lock") =
                             State::Streaming(Box::new(welcome.clone()));
@@ -157,9 +176,36 @@ impl VideoSession {
         self.shared.session.lock().expect("lock").clone()
     }
 
-    /// The newest decoded picture, if one arrived since the last call.
-    pub fn take_latest(&self) -> Option<Decoded> {
-        self.shared.latest.lock().expect("lock").take()
+    /// The next picture to show, if one is waiting and its slot has come:
+    /// at most one per frame interval after `last_shown`. Otherwise, how long
+    /// until a waiting picture may be shown.
+    pub fn next_picture(
+        &self,
+        now: Instant,
+        last_shown: Option<Instant>,
+    ) -> (Option<Decoded>, Option<Duration>) {
+        let mut q = self.shared.queue.lock().expect("lock");
+        if q.is_empty() {
+            return (None, None);
+        }
+        let fps = self.shared.fps.load(Ordering::Acquire).max(1);
+        // A little early is fine: the UI's wakeups aren't exact.
+        let slot = Duration::from_secs_f64(0.8 / fps as f64);
+        if let Some(last) = last_shown {
+            let since = now.duration_since(last);
+            if since < slot {
+                return (None, Some(slot - since));
+            }
+        }
+        let picture = q.pop_front();
+        let wait = (!q.is_empty()).then_some(slot);
+        (picture, wait)
+    }
+
+    /// Mean and largest gap between frames arriving, over the last second.
+    pub fn arrival_gaps(&self) -> (Option<f64>, Option<f64>) {
+        let w = self.shared.arrivals.lock().expect("lock");
+        (w.mean(), w.max())
     }
 
     pub fn decode_stats(&self) -> DecodeStats {
@@ -209,7 +255,17 @@ fn decode_loop(
     shared.stats.lock().expect("lock").decoder = decoder.name();
     drop(welcome);
     let mut errors_in_a_row = 0;
+    let mut last_arrival: Option<Instant> = None;
     while let Ok(frame) = frames.recv() {
+        if let Some(prev) = last_arrival {
+            let gap = frame.received_at.saturating_duration_since(prev);
+            shared
+                .arrivals
+                .lock()
+                .expect("lock")
+                .push(frame.received_at, gap.as_secs_f64() * 1000.0);
+        }
+        last_arrival = Some(frame.received_at);
         let started = Instant::now();
         match decoder.decode(&frame.data) {
             Ok(Some(picture)) => {
@@ -220,12 +276,13 @@ fn decode_loop(
                     received_at: frame.received_at,
                     decode_time: started.elapsed(),
                 };
-                let replaced = shared
-                    .latest
-                    .lock()
-                    .expect("lock")
-                    .replace(decoded)
-                    .is_some();
+                let replaced = {
+                    let mut q = shared.queue.lock().expect("lock");
+                    q.push_back(decoded);
+                    let over = q.len().saturating_sub(PLAYOUT_MAX);
+                    q.drain(..over);
+                    over > 0
+                };
                 let mut s = shared.stats.lock().expect("lock");
                 s.decoded += 1;
                 s.replaced += replaced as u64;
@@ -277,6 +334,18 @@ impl Window {
             .iter()
             .filter(|(t, _)| now.duration_since(*t) <= Duration::from_secs(1))
             .count()
+    }
+
+    pub fn sum(&self, now: Instant) -> f64 {
+        self.samples
+            .iter()
+            .filter(|(t, _)| now.duration_since(*t) <= Duration::from_secs(1))
+            .map(|(_, v)| v)
+            .sum()
+    }
+
+    pub fn max(&self) -> Option<f64> {
+        self.samples.iter().map(|(_, v)| *v).reduce(f64::max)
     }
 
     pub fn mean(&self) -> Option<f64> {

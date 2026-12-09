@@ -37,6 +37,19 @@ fn main() -> eframe::Result {
             .with_inner_size([720.0, 520.0])
             .with_min_inner_size([480.0, 360.0])
             .with_icon(window_icon()),
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            // Draw each video frame as soon as it is decoded instead of
+            // waiting for the next vsync. egui only repaints on request, so
+            // this costs nothing when idle, and it keeps a frame that lands
+            // just after a vsync from being replaced by the next one before it
+            // is ever shown. The compositor still keeps windowed output
+            // tear-free.
+            surface: eframe::egui_wgpu::SurfaceConfig {
+                present_mode: eframe::egui_wgpu::wgpu::PresentMode::AutoNoVsync,
+                desired_maximum_frame_latency: Some(2),
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(
