@@ -86,6 +86,7 @@ impl Source for MacSource {
         }
         let display = Display::get(self.display).map_err(|e| e.to_string())?;
         let p = self.prefs.params(display.width, display.height, hello);
+        let display_id = display.display_id;
         let codec = match p.codec {
             hopper_proto::Codec::H264 => Codec::H264,
             hopper_proto::Codec::Hevc => Codec::Hevc,
@@ -202,6 +203,8 @@ impl Source for MacSource {
                 stop,
                 repeater: Some(repeater),
             }),
+            input: super::input::ensure_permission()
+                .then(|| Box::new(super::input::injector(display_id)) as _),
         })
     }
 }

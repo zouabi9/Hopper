@@ -72,6 +72,8 @@ pub struct Settings {
     pub host_enabled: bool,
     /// While hosting, closing the window minimizes it instead of quitting.
     pub keep_hosting_when_closed: bool,
+    /// Command on a Mac acts as Ctrl on a PC host, and the reverse.
+    pub swap_cmd_ctrl: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +89,7 @@ impl Default for Settings {
             show_stats: true,
             host_enabled: false,
             keep_hosting_when_closed: true,
+            swap_cmd_ctrl: true,
         }
     }
 }

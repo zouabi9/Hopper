@@ -6,8 +6,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hopper_stream::host::{self, AllowAll, Authorize, FrameSink, Source, Started, VideoFrame};
+use hopper_proto::{InputEvent, MouseButton};
+use hopper_stream::host::{
+    self, AllowAll, Authorize, FrameSink, Input, Source, Started, VideoFrame,
+};
 use hopper_stream::{Codec, Error, Hello, client, clock, quic};
+
+/// Input the host received, across all test sessions (only one test sends any).
+static INPUT_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Logs only sessions that sent input, so other tests' sessions ending
+/// don't interleave their release calls.
+#[derive(Default)]
+struct LogInput {
+    active: bool,
+}
+impl Input for LogInput {
+    fn event(&mut self, event: &InputEvent) {
+        self.active = true;
+        INPUT_LOG.lock().unwrap().push(format!("{event:?}"));
+    }
+    fn release_all(&mut self) {
+        if self.active {
+            INPUT_LOG.lock().unwrap().push("release_all".into());
+        }
+    }
+}
 
 /// Emits numbered frames: big keyframes on request, small frames otherwise.
 struct Numbers;
@@ -55,6 +79,7 @@ impl Source for Numbers {
             fps: 200,
             encoder: "numbers".into(),
             guard: Box::new(Stop(stop)),
+            input: Some(Box::<LogInput>::default()),
         })
     }
 }
@@ -176,4 +201,46 @@ async fn version_mismatch_is_explained() {
         Err(e) => panic!("wrong error: {e}"),
         Ok(_) => panic!("should be refused"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_reaches_the_host_in_order_and_is_released_at_the_end() {
+    let addr = start_host(Arc::new(AllowAll));
+    let (session, _frames) = client::connect(addr, hello()).await.unwrap();
+    session.send_input(InputEvent::MouseMove { x: 0.25, y: 0.5 });
+    session.send_input(InputEvent::MouseButton {
+        button: MouseButton::Left,
+        down: true,
+    });
+    session.send_input(InputEvent::Key {
+        hid_usage: hopper_proto::hid::letter('a'),
+        down: true,
+    });
+    session.send_input(InputEvent::ReleaseAll);
+    let want = [
+        "MouseMove { x: 0.25, y: 0.5 }",
+        "MouseButton { button: Left, down: true }",
+        "Key { hid_usage: 4, down: true }",
+        "release_all",
+    ];
+    for _ in 0..100 {
+        if INPUT_LOG.lock().unwrap().len() >= want.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(INPUT_LOG.lock().unwrap()[..want.len()], want);
+
+    session.close();
+    for _ in 0..100 {
+        if INPUT_LOG.lock().unwrap().len() > want.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        INPUT_LOG.lock().unwrap().last().map(String::as_str),
+        Some("release_all"),
+        "keys are released when the session ends"
+    );
 }

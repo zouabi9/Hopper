@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::{RenderState, wgpu};
 
+use super::input::{self, InputCapture, Local};
 use super::{Decoded, PixelFormat, State, VideoSession, Window, now_us};
 use crate::model::PathQuality;
 
@@ -47,14 +48,35 @@ pub struct VideoView {
     last_shown: Option<Instant>,
     /// The window was resized to the stream once.
     sized: bool,
+    /// Keyboard and mouse go to the host (off = view only).
+    control: bool,
+    swap_cmd_ctrl: bool,
+    input: Option<InputCapture>,
 }
 
 impl VideoView {
-    pub fn new(show_stats: bool) -> Self {
+    pub fn new(show_stats: bool, swap_cmd_ctrl: bool) -> Self {
         Self {
             show_stats,
+            control: true,
+            swap_cmd_ctrl,
             ..Default::default()
         }
+    }
+
+    fn toggle_fullscreen(ctx: &egui::Context) {
+        let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+    }
+
+    fn set_control(&mut self, vs: &VideoSession, on: bool) {
+        if self.control
+            && !on
+            && let Some(c) = self.input.as_mut()
+        {
+            c.release_all(&mut |e| vs.send_input(e));
+        }
+        self.control = on;
     }
 
     fn upload(&mut self, rs: &RenderState, d: &Decoded) {
@@ -172,13 +194,14 @@ impl VideoView {
             self.decode_ms
                 .push(now, d.decode_time.as_secs_f64() * 1000.0);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::F1)) {
-            self.show_stats = !self.show_stats;
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::F11)) {
-            let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        // While controlling the host, F1 and F11 belong to it.
+        if !self.control {
+            if ui.input(|i| i.key_pressed(egui::Key::F1)) {
+                self.show_stats = !self.show_stats;
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::F11)) {
+                Self::toggle_fullscreen(ui.ctx());
+            }
         }
 
         let full = ui.max_rect();
@@ -229,6 +252,18 @@ impl VideoView {
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    if self.control {
+                        let capture = self.input.get_or_insert_with(|| {
+                            InputCapture::new(vs.host_os, self.swap_cmd_ctrl)
+                        });
+                        let local = capture.process(ui.ctx(), rect, &mut |e| vs.send_input(e));
+                        for l in local {
+                            match l {
+                                Local::ToggleStats => self.show_stats = !self.show_stats,
+                                Local::ToggleFullscreen => Self::toggle_fullscreen(ui.ctx()),
+                            }
+                        }
+                    }
                 } else {
                     centered(ui, full, |ui| {
                         ui.spinner();
@@ -262,20 +297,56 @@ impl VideoView {
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let control = ui
+                                .selectable_label(
+                                    self.control,
+                                    RichText::new("Control").color(Color32::WHITE),
+                                )
+                                .on_hover_text(
+                                    "Send your keyboard and mouse to the host. Off: view only.",
+                                );
+                            if control.clicked() {
+                                self.set_control(vs, !self.control);
+                            }
+                            ui.add_enabled_ui(self.control, |ui| {
+                                ui.menu_button(RichText::new("Keys").color(Color32::WHITE), |ui| {
+                                    if self.input.as_ref().is_some_and(|c| c.swapped()) {
+                                        ui.label(
+                                            RichText::new("⌘ and Ctrl are swapped for this host")
+                                                .small()
+                                                .weak(),
+                                        );
+                                    }
+                                    for (label, keys) in input::special_keys(vs.host_os) {
+                                        if ui.button(label).clicked()
+                                            && let Some(c) = self.input.as_mut()
+                                        {
+                                            c.combo(&keys, &mut |e| vs.send_input(e));
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(
+                                    "Shortcuts this computer keeps for itself, sent to the host",
+                                );
+                            });
                             let stats = ui
                                 .selectable_label(
                                     self.show_stats,
                                     RichText::new("Stats").color(Color32::WHITE),
                                 )
-                                .on_hover_text("F1");
+                                .on_hover_text("Ctrl+Alt+Shift+S (F1 when not in control)");
                             if stats.clicked() {
                                 self.show_stats = !self.show_stats;
                             }
-                            if ui.button("⛶").on_hover_text("Full screen (F11)").clicked() {
-                                let full =
-                                    ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-                                ui.ctx()
-                                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                            if ui
+                                .button("⛶")
+                                .on_hover_text(
+                                    "Full screen: Ctrl+Alt+Shift+F (F11 when not in control)",
+                                )
+                                .clicked()
+                            {
+                                Self::toggle_fullscreen(ui.ctx());
                             }
                             if ui.button("Disconnect").clicked() {
                                 action = Action::Disconnect;
@@ -284,6 +355,15 @@ impl VideoView {
                     })
             });
         let _ = bar;
+        // Keys go to the host, so no toolbar button may hold focus (Space
+        // or Enter would press it).
+        if self.control {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         action
     }
 

@@ -94,7 +94,7 @@ impl HopperApp {
             relay_asked: None,
             wakes: HashMap::new(),
             video: None,
-            view: VideoView::new(true),
+            view: VideoView::new(true, true),
             connect_arg: connect,
             host: None,
             quitting: false,
@@ -504,12 +504,27 @@ impl HopperApp {
     fn start_session(&mut self, ctx: &egui::Context, d: &Device) {
         let Some(ip) = d.connect_ip() else { return };
         let addr = std::net::SocketAddr::new(ip, hopper_proto::DEFAULT_PORT);
-        self.open(ctx, d.stable_id.clone(), d.name.clone(), addr);
+        self.open(ctx, d.stable_id.clone(), d.name.clone(), Some(d.os), addr);
     }
 
-    fn open(&mut self, ctx: &egui::Context, id: String, name: String, addr: std::net::SocketAddr) {
-        self.view = VideoView::new(self.settings.show_stats);
-        self.video = Some(VideoSession::start(ctx.clone(), id, name, addr, self.client_name(), self.limits()));
+    fn open(
+        &mut self,
+        ctx: &egui::Context,
+        id: String,
+        name: String,
+        os: Option<OsKind>,
+        addr: std::net::SocketAddr,
+    ) {
+        self.view = VideoView::new(self.settings.show_stats, self.settings.swap_cmd_ctrl);
+        self.video = Some(VideoSession::start(
+            ctx.clone(),
+            id,
+            name,
+            os,
+            addr,
+            self.client_name(),
+            self.limits(),
+        ));
     }
 
     /// Tailscale's current path to the session's host, for the overlay.
@@ -594,7 +609,23 @@ impl HopperApp {
                 ui.selectable_value(&mut self.settings.max_fps, 60, "60");
                 ui.selectable_value(&mut self.settings.max_fps, 120, "120");
             });
-            ui.checkbox(&mut self.settings.show_stats, "Show the stats overlay when a session starts (F1 toggles it)");
+            ui.checkbox(
+                &mut self.settings.show_stats,
+                "Show the stats overlay when a session starts (Ctrl+Alt+Shift+S toggles it)",
+            );
+
+            section(ui, "Keyboard and mouse");
+            ui.checkbox(
+                &mut self.settings.swap_cmd_ctrl,
+                "Swap ⌘ Command and Ctrl between a Mac and a PC",
+            );
+            ui.label(
+                RichText::new(
+                    "On: ⌘C on a Mac is Ctrl+C on a Windows host, and Ctrl+C on a PC is ⌘C on a Mac host. \
+                     Keys are sent by position, so the host's keyboard layout decides the characters.",
+                )
+                .color(ui.visuals().weak_text_color()),
+            );
 
             section(ui, "Machines list");
             ui.checkbox(
@@ -722,7 +753,7 @@ impl eframe::App for HopperApp {
         self.handle_close(ui.ctx());
 
         if let Some(addr) = self.connect_arg.take() {
-            self.open(ui.ctx(), String::new(), addr.to_string(), addr);
+            self.open(ui.ctx(), String::new(), addr.to_string(), None, addr);
         }
         if self.video.is_some()
             && self.last_refresh.is_none_or(|t| t.elapsed() >= self.settings.refresh_interval())

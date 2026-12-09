@@ -108,6 +108,8 @@ impl Source for TestPattern {
             fps: p.fps,
             encoder: "OpenH264 test pattern (software)".into(),
             guard: Box::new(Stop(stop)),
+            // A test pattern has no desktop to control.
+            input: None,
         })
     }
 }
