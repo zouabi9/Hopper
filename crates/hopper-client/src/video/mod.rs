@@ -8,6 +8,7 @@
 //! 16 ms apart instead of the first being replaced by the second. When the
 //! queue is full the oldest is dropped, so latency stays bounded.
 
+pub mod clipboard;
 pub mod decode;
 pub mod input;
 pub mod view;
@@ -219,6 +220,17 @@ impl VideoSession {
         if let Some(s) = self.session() {
             s.send_input(event);
         }
+    }
+
+    pub fn send_clipboard(&self, text: String) {
+        if let Some(s) = self.session() {
+            s.send_clipboard(text);
+        }
+    }
+
+    /// Text copied on the host since the last call.
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.session().and_then(|s| s.take_clipboard())
     }
 
     pub fn decode_stats(&self) -> DecodeStats {

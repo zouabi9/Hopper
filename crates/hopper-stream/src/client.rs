@@ -64,6 +64,8 @@ struct Shared {
     offset_us: AtomicI64,
     need_keyframe: AtomicBool,
     ended: Mutex<Option<String>>,
+    /// Newest text copied on the host, not yet taken.
+    clipboard: Mutex<Option<String>>,
 }
 
 /// An open session. Dropping it closes the connection.
@@ -115,6 +117,7 @@ pub async fn connect(
         offset_us: AtomicI64::new(i64::MIN),
         need_keyframe: AtomicBool::new(false),
         ended: Mutex::new(None),
+        clipboard: Mutex::new(None),
     });
     let (control, control_rx) = unbounded_channel();
     // Measure the clock offset right away so latency shows up quickly.
@@ -168,6 +171,18 @@ impl Session {
     /// Sends keyboard or mouse input to the host, in order.
     pub fn send_input(&self, event: InputEvent) {
         let _ = self.control.send(ClientMessage::Input(event));
+    }
+
+    /// Puts text on the host's clipboard.
+    pub fn send_clipboard(&self, text: String) {
+        if text.len() <= crate::host::MAX_CLIPBOARD {
+            let _ = self.control.send(ClientMessage::Clipboard(text));
+        }
+    }
+
+    /// Text copied on the host since the last call.
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.shared.clipboard.lock().expect("lock").take()
     }
 
     pub fn stats(&self) -> NetStats {
@@ -248,6 +263,9 @@ async fn read_control(
                 }
             }
             Ok(HostMessage::Stats(s)) => shared.stats.lock().expect("lock").host = s,
+            Ok(HostMessage::Clipboard(text)) => {
+                *shared.clipboard.lock().expect("lock") = Some(text);
+            }
             Ok(HostMessage::Bye { reason }) => {
                 shared.ended.lock().expect("lock").get_or_insert(reason);
             }

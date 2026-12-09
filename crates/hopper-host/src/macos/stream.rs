@@ -205,6 +205,7 @@ impl Source for MacSource {
             }),
             input: super::input::ensure_permission()
                 .then(|| Box::new(super::input::injector(display_id)) as _),
+            clipboard: crate::clipboard::system(),
         })
     }
 }

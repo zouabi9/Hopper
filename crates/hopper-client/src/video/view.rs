@@ -14,7 +14,9 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::{RenderState, wgpu};
 
+use super::clipboard::ClipboardSync;
 use super::input::{self, InputCapture, Local};
+use crate::settings::Settings;
 use super::{Decoded, PixelFormat, State, VideoSession, Window, now_us};
 use crate::model::PathQuality;
 
@@ -56,14 +58,17 @@ pub struct VideoView {
     control: bool,
     swap_cmd_ctrl: bool,
     input: Option<InputCapture>,
+    /// `None` when clipboard sharing is off in Settings.
+    clipboard: Option<ClipboardSync>,
 }
 
 impl VideoView {
-    pub fn new(show_stats: bool, swap_cmd_ctrl: bool) -> Self {
+    pub fn new(settings: &Settings) -> Self {
         Self {
-            show_stats,
+            show_stats: settings.show_stats,
             control: true,
-            swap_cmd_ctrl,
+            swap_cmd_ctrl: settings.swap_cmd_ctrl,
+            clipboard: settings.share_clipboard.then(ClipboardSync::default),
             ..Default::default()
         }
     }
@@ -260,6 +265,9 @@ impl VideoView {
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    if let Some(c) = self.clipboard.as_mut() {
+                        c.frame(ui.ctx(), vs);
+                    }
                     if self.control {
                         let capture = self.input.get_or_insert_with(|| {
                             InputCapture::new(vs.host_os, self.swap_cmd_ctrl)

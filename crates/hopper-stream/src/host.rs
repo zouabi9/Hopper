@@ -51,6 +51,20 @@ pub struct Started {
     /// Puts the client's keyboard and mouse onto the streamed display.
     /// `None` makes the session view-only.
     pub input: Option<Box<dyn Input>>,
+    /// Shared with the client (text only). `None` disables clipboard sync.
+    pub clipboard: Option<Box<dyn Clipboard>>,
+}
+
+/// Clipboard text larger than this isn't synced.
+pub const MAX_CLIPBOARD: usize = 1 << 20;
+/// How often the host looks for a new copy.
+const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
+
+/// The host's clipboard, as text with `\n` line endings.
+pub trait Clipboard: Send + 'static {
+    /// Current text, or `None` if there is none (or it isn't text).
+    fn get(&mut self) -> Option<String>;
+    fn set(&mut self, text: &str);
 }
 
 /// Injects the client's keyboard and mouse into this machine. Calls come
@@ -397,7 +411,8 @@ async fn session(
     if input.is_none() {
         log::info!("view-only session: this source can't inject input");
     }
-    let result = run(conn, &sink, &mut send, recv, welcome, &mut input).await;
+    let mut clip = started.clipboard.map(ClipSync::new);
+    let result = run(conn, &sink, &mut send, recv, welcome, &mut input, &mut clip).await;
     if let Some(i) = input.as_mut() {
         i.release_all();
     }
@@ -414,6 +429,7 @@ async fn run(
     mut recv: quinn::RecvStream,
     welcome: Welcome,
     input: &mut Option<Box<dyn Input>>,
+    clip: &mut Option<ClipSync>,
 ) -> Result<(), Error> {
     framing::write(send, &HostMessage::Welcome(welcome)).await?;
 
@@ -431,6 +447,8 @@ async fn run(
 
     let mut stats = tokio::time::interval(Duration::from_secs(1));
     stats.tick().await;
+    let mut clip_poll = tokio::time::interval(CLIPBOARD_POLL);
+    clip_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let result = loop {
         tokio::select! {
             msg = rx.recv() => match msg {
@@ -449,11 +467,23 @@ async fn run(
                         }
                     }
                 }
-                // Bitrate adaptation is M3; clipboard comes next in M2.
+                Some(Ok(ClientMessage::Clipboard(text))) => {
+                    if let Some(c) = clip.as_mut() {
+                        c.set_from_client(text);
+                    }
+                }
+                // Bitrate adaptation is M3.
                 Some(Ok(_)) => {}
                 Some(Err(framing::FramingError::Closed)) | None => break Ok(()),
                 Some(Err(e)) => break Err(e.into()),
             },
+            _ = clip_poll.tick(), if clip.is_some() => {
+                if let Some(text) = clip.as_mut().and_then(ClipSync::changed)
+                    && let Err(e) = framing::write(send, &HostMessage::Clipboard(text)).await
+                {
+                    break Err(e.into());
+                }
+            }
             _ = stats.tick() => {
                 if let Err(e) = framing::write(send, &HostMessage::Stats(sink.take_stats())).await {
                     break Err(e.into());
@@ -468,4 +498,41 @@ async fn run(
     reader.abort();
     conn.close(close::DONE, b"");
     result
+}
+
+/// Keeps the two clipboards in step without echoing: text that came from
+/// the client isn't sent back, and what was on the host's clipboard before
+/// the session isn't pushed onto the client's.
+struct ClipSync {
+    clipboard: Box<dyn Clipboard>,
+    last: Option<String>,
+}
+
+impl ClipSync {
+    fn new(mut clipboard: Box<dyn Clipboard>) -> Self {
+        let last = clipboard.get();
+        Self { clipboard, last }
+    }
+
+    fn set_from_client(&mut self, text: String) {
+        if text.len() > MAX_CLIPBOARD || self.last.as_ref() == Some(&text) {
+            return;
+        }
+        self.clipboard.set(&text);
+        self.last = Some(text);
+    }
+
+    /// New text copied on the host since the last call.
+    fn changed(&mut self) -> Option<String> {
+        let now = self.clipboard.get()?;
+        if self.last.as_ref() == Some(&now) {
+            return None;
+        }
+        self.last = Some(now.clone());
+        if now.len() > MAX_CLIPBOARD {
+            log::info!("not syncing {} KB of copied text", now.len() / 1024);
+            return None;
+        }
+        Some(now)
+    }
 }

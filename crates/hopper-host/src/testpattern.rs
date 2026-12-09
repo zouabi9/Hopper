@@ -110,6 +110,7 @@ impl Source for TestPattern {
             guard: Box::new(Stop(stop)),
             // A test pattern has no desktop to control.
             input: None,
+            clipboard: None,
         })
     }
 }

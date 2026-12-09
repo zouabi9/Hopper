@@ -313,6 +313,7 @@ impl Source for WinSource {
                 shared: Some(shared),
             }),
             input: Some(Box::new(super::input::injector())),
+            clipboard: crate::clipboard::system(),
         })
     }
 }
