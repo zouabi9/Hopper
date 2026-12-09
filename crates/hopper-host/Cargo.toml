@@ -19,7 +19,7 @@ hopper-tailscale = { path = "../hopper-tailscale" }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4"
 openh264 = { version = "0.9", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"

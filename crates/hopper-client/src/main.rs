@@ -2,6 +2,10 @@
 //! wake relay, and (from M1) opens remote desktop sessions.
 //!
 //! Run with `--demo` to try the UI with sample machines and no Tailscale.
+//!
+//! The app is also the host: Settings › "Let other machines control this
+//! one" serves this screen while the app runs, and `hopper --host [options]`
+//! does the same with no window (for an always-on machine like the Mac mini).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,6 +21,9 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if std::env::args().nth(1).as_deref() == Some("--host") {
+        headless_host();
+    }
     let demo = std::env::args().any(|a| a == "--demo") || std::env::var_os("HOPPER_DEMO").is_some();
     // `--connect 100.x.y.z[:port]` opens a session straight away (handy for
     // testing against `hopper-host --test-pattern` or without the list).
@@ -50,6 +57,38 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::HopperApp::new(cc, demo, connect)))),
     )
+}
+
+/// `hopper --host [options]`: host with no window until Ctrl+C or a stop
+/// signal. Never returns.
+fn headless_host() -> ! {
+    use hopper_host::service::{self, Parsed};
+    let usage = "hopper --host: stream this machine's screen to Hopper on your tailnet, with no window";
+    let config = match service::parse_args(std::env::args().skip(2)) {
+        Ok(Parsed::Run(c)) => c,
+        Ok(Parsed::Help) => {
+            println!("{usage}\n\n{}", service::USAGE);
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("{e}\n\n{usage}\n\n{}", service::USAGE);
+            std::process::exit(2);
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let stop = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    match rt.block_on(service::run(config, |_| {}, stop)) {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            log::error!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 fn parse_addr(s: &str) -> Result<std::net::SocketAddr, String> {

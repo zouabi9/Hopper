@@ -1800,6 +1800,7 @@ dependencies = [
  "directories",
  "eframe",
  "env_logger",
+ "hopper-host",
  "hopper-proto",
  "hopper-stream",
  "hopper-tailscale",

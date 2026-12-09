@@ -67,8 +67,9 @@ hopper/
 ```
 cargo build --workspace
 cargo test --workspace
-cargo run --release -p hopper-host                    # stream this screen to your tailnet
-cargo run --release -p hopper-client                  # the app; Connect opens a session
+cargo run --release -p hopper-client                  # the app: connect out, and host via Settings › This machine
+cargo run --release -p hopper-client -- --host        # host with no window (always-on machines)
+cargo run --release -p hopper-host                    # same as --host, as its own binary
 ```
 
 macOS builds need Xcode (ScreenCaptureKit bindings compile a Swift bridge).

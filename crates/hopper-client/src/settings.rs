@@ -67,6 +67,11 @@ pub struct Settings {
     pub max_fps: u32,
     /// Show the stats overlay when a session starts.
     pub show_stats: bool,
+    /// Host this machine in the background so your other machines can
+    /// connect to it.
+    pub host_enabled: bool,
+    /// While hosting, closing the window minimizes it instead of quitting.
+    pub keep_hosting_when_closed: bool,
 }
 
 impl Default for Settings {
@@ -80,6 +85,8 @@ impl Default for Settings {
             stream_size: StreamSize::P1080,
             max_fps: 60,
             show_stats: true,
+            host_enabled: false,
+            keep_hosting_when_closed: true,
         }
     }
 }
