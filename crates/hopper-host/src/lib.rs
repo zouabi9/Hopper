@@ -6,6 +6,7 @@
 pub use hopper_proto::annexb;
 pub mod convert;
 pub mod service;
+pub mod input;
 pub mod session;
 pub mod stats;
 

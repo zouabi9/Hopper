@@ -9,6 +9,7 @@
 //! queue is full the oldest is dropped, so latency stays bounded.
 
 pub mod decode;
+pub mod input;
 pub mod view;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -22,7 +23,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use hopper_proto::{Hello, PROTOCOL_VERSION, Welcome};
+use hopper_proto::{Hello, InputEvent, PROTOCOL_VERSION, Welcome};
+use hopper_tailscale::OsKind;
 use hopper_stream::client::{self, NetStats, ReceivedFrame, Session};
 use hopper_stream::clock;
 
@@ -72,6 +74,8 @@ struct Shared {
 pub struct VideoSession {
     pub device_id: String,
     pub device_name: String,
+    /// From Tailscale; `None` for `--connect`.
+    pub host_os: Option<OsKind>,
     shared: Arc<Shared>,
     runtime: Option<tokio::runtime::Runtime>,
     decoder: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -90,6 +94,7 @@ impl VideoSession {
         ctx: egui::Context,
         device_id: String,
         device_name: String,
+        host_os: Option<OsKind>,
         addr: SocketAddr,
         client_name: String,
         limits: Limits,
@@ -156,6 +161,7 @@ impl VideoSession {
         Self {
             device_id,
             device_name,
+            host_os,
             shared,
             runtime: Some(runtime),
             decoder,
@@ -206,6 +212,13 @@ impl VideoSession {
     pub fn arrival_gaps(&self) -> (Option<f64>, Option<f64>) {
         let w = self.shared.arrivals.lock().expect("lock");
         (w.mean(), w.max())
+    }
+
+    /// Keyboard/mouse to the host; dropped until the session is up.
+    pub fn send_input(&self, event: InputEvent) {
+        if let Some(s) = self.session() {
+            s.send_input(event);
+        }
     }
 
     pub fn decode_stats(&self) -> DecodeStats {

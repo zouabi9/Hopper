@@ -47,7 +47,7 @@ git pull
 cargo run --release -p hopper-client
 ```
 
-The PC appears under **Machines**. Press **Connect**. The window grows to fit the stream, and the stats overlay is on (F1 toggles it, F11 is full screen). **Disconnect** returns to the list.
+The PC appears under **Machines**. Press **Connect**. The window grows to fit the stream, and the stats overlay is on (Ctrl+Alt+Shift+S toggles it, Ctrl+Alt+Shift+F is full screen; see [m2-input.md](m2-input.md)). **Disconnect** returns to the list.
 
 Without the list (e.g. if the Tailscale lookup fails): `cargo run --release -p hopper-client -- --connect 100.x.y.z` with the PC's Tailscale IP.
 
@@ -77,7 +77,7 @@ A Mac host works the same way (`cargo run --release -p hopper-host` on the Mac m
 
 ## Not yet
 
-- Input, audio, clipboard (M2).
+- Audio and clipboard (M2). Keyboard and mouse: [m2-input.md](m2-input.md).
 - Zero-copy GPU paths: D3D11 video processor into NVENC on Windows, IOSurface → Metal texture on the Mac client.
 - Adaptive bitrate and reconnect (M3). The bitrate is fixed per session for now (`--bitrate` overrides it).
 - Hardware decode on Windows clients.

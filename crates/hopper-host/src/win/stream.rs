@@ -312,6 +312,7 @@ impl Source for WinSource {
                 repeater: Some(repeater),
                 shared: Some(shared),
             }),
+            input: Some(Box::new(super::input::injector())),
         })
     }
 }

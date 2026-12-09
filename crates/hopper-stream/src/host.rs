@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hopper_proto::{
-    ClientMessage, Codec, Hello, HostMessage, HostStats, PROTOCOL_VERSION, Welcome,
+    ClientMessage, Codec, Hello, HostMessage, HostStats, InputEvent, PROTOCOL_VERSION, Welcome,
 };
 use quinn::{Connection, Endpoint, SendDatagramError};
 use tokio::sync::mpsc;
@@ -48,6 +48,20 @@ pub struct Started {
     pub encoder: String,
     /// Dropped (on a blocking thread) when the session ends; stops capture.
     pub guard: Box<dyn Send>,
+    /// Puts the client's keyboard and mouse onto the streamed display.
+    /// `None` makes the session view-only.
+    pub input: Option<Box<dyn Input>>,
+}
+
+/// Injects the client's keyboard and mouse into this machine. Calls come
+/// from the session task and should return quickly.
+pub trait Input: Send + 'static {
+    /// Anything but [`InputEvent::ReleaseAll`], which arrives as
+    /// [`Input::release_all`].
+    fn event(&mut self, event: &InputEvent);
+    /// Let go of every key and button this session is holding down. Also
+    /// called when the session ends, so nothing stays stuck.
+    fn release_all(&mut self);
 }
 
 /// Produces encoded video for a session: capture + encoder, or a test
@@ -379,7 +393,14 @@ async fn session(
         encoder: started.encoder.clone(),
     };
     let guard = started.guard;
-    let result = run(conn, &sink, &mut send, recv, welcome).await;
+    let mut input = started.input;
+    if input.is_none() {
+        log::info!("view-only session: this source can't inject input");
+    }
+    let result = run(conn, &sink, &mut send, recv, welcome, &mut input).await;
+    if let Some(i) = input.as_mut() {
+        i.release_all();
+    }
     sink.mark_closed();
     // Stopping capture can block (it waits for the capture thread).
     let _ = tokio::task::spawn_blocking(move || drop(guard)).await;
@@ -392,6 +413,7 @@ async fn run(
     send: &mut quinn::SendStream,
     mut recv: quinn::RecvStream,
     welcome: Welcome,
+    input: &mut Option<Box<dyn Input>>,
 ) -> Result<(), Error> {
     framing::write(send, &HostMessage::Welcome(welcome)).await?;
 
@@ -419,7 +441,15 @@ async fn run(
                         break Err(e.into());
                     }
                 }
-                // Bitrate adaptation is M3; input and clipboard are M2.
+                Some(Ok(ClientMessage::Input(ev))) => {
+                    if let Some(i) = input.as_mut() {
+                        match ev {
+                            InputEvent::ReleaseAll => i.release_all(),
+                            ev => i.event(&ev),
+                        }
+                    }
+                }
+                // Bitrate adaptation is M3; clipboard comes next in M2.
                 Some(Ok(_)) => {}
                 Some(Err(framing::FramingError::Closed)) | None => break Ok(()),
                 Some(Err(e)) => break Err(e.into()),

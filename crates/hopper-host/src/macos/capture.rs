@@ -89,6 +89,8 @@ pub struct Display {
     pub height: u32,
     pub index: usize,
     pub count: usize,
+    /// For Core Graphics (input injection uses its bounds).
+    pub display_id: u32,
 }
 
 impl Display {
@@ -136,6 +138,7 @@ impl Display {
             filter,
             index,
             count,
+            display_id: unsafe { display.displayID() },
         })
     }
 

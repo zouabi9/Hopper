@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hopper_proto::{ClientMessage, Hello, HostMessage, HostStats, Welcome};
+use hopper_proto::{ClientMessage, Hello, HostMessage, HostStats, InputEvent, Welcome};
 use quinn::{Connection, ConnectionError, Endpoint};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -163,6 +163,11 @@ impl Session {
     pub fn request_keyframe(&self) {
         self.shared.need_keyframe.store(true, Ordering::Release);
         let _ = self.control.send(ClientMessage::RequestKeyframe);
+    }
+
+    /// Sends keyboard or mouse input to the host, in order.
+    pub fn send_input(&self, event: InputEvent) {
+        let _ = self.control.send(ClientMessage::Input(event));
     }
 
     pub fn stats(&self) -> NetStats {
