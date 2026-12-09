@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hopper_proto::{
     AudioPacketHeader, ClientMessage, Codec, Hello, HostMessage, HostStats, InputEvent,
@@ -36,6 +36,81 @@ impl Authorize for AllowAll {
         remote: SocketAddr,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + '_>> {
         Box::pin(async move { Ok(format!("{remote} (unchecked)")) })
+    }
+}
+
+/// Who is watching this host right now. Clones share state, so the app can
+/// keep one and show it while [`serve_with`] updates it.
+#[derive(Clone, Default)]
+pub struct Viewers(Arc<Mutex<ViewersInner>>);
+
+#[derive(Default)]
+struct ViewersInner {
+    current: Option<(Viewer, Connection)>,
+    changed: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// A client with a running session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Viewer {
+    /// From [`Authorize`], e.g. `you@example.com on macbook-air`.
+    pub who: String,
+    /// The name the client sent in its [`Hello`].
+    pub client_name: String,
+    pub since: SystemTime,
+}
+
+impl Viewers {
+    /// `changed` runs whenever a session starts or ends.
+    pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().expect("viewers lock").changed = Some(Arc::new(changed));
+    }
+
+    pub fn current(&self) -> Option<Viewer> {
+        self.0
+            .lock()
+            .expect("viewers lock")
+            .current
+            .as_ref()
+            .map(|(v, _)| v.clone())
+    }
+
+    /// Ends the current session, if any. The client sees why.
+    pub fn disconnect(&self) {
+        let conn = self.0.lock().expect("viewers lock").current.take();
+        if let Some((_, conn)) = conn {
+            conn.close(close::KICKED, b"the host ended the session");
+            self.notify();
+        }
+    }
+
+    fn set(&self, viewer: Viewer, conn: &Connection) {
+        self.0.lock().expect("viewers lock").current = Some((viewer, conn.clone()));
+        self.notify();
+    }
+
+    fn clear(&self, conn: &Connection) {
+        let cleared = {
+            let mut inner = self.0.lock().expect("viewers lock");
+            let mine = inner
+                .current
+                .as_ref()
+                .is_some_and(|(_, c)| c.stable_id() == conn.stable_id());
+            if mine {
+                inner.current = None;
+            }
+            mine
+        };
+        if cleared {
+            self.notify();
+        }
+    }
+
+    fn notify(&self) {
+        let changed = self.0.lock().expect("viewers lock").changed.clone();
+        if let Some(f) = changed {
+            f();
+        }
     }
 }
 
@@ -327,13 +402,25 @@ pub async fn serve(
     auth: Arc<dyn Authorize>,
     source: Arc<dyn Source>,
 ) {
+    serve_with(endpoint, host_name, auth, source, Viewers::default()).await
+}
+
+/// [`serve`], keeping `viewers` up to date with who is connected.
+pub async fn serve_with(
+    endpoint: Endpoint,
+    host_name: String,
+    auth: Arc<dyn Authorize>,
+    source: Arc<dyn Source>,
+    viewers: Viewers,
+) {
     let current: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
     while let Some(incoming) = endpoint.accept().await {
-        let (auth, source, current, host_name) = (
+        let (auth, source, current, host_name, viewers) = (
             auth.clone(),
             source.clone(),
             current.clone(),
             host_name.clone(),
+            viewers.clone(),
         );
         tokio::spawn(async move {
             let remote = incoming.remote_address();
@@ -363,10 +450,11 @@ pub async fn serve(
             if let Some(old) = current.lock().expect("lock").replace(conn.clone()) {
                 old.close(close::REPLACED, b"another client connected to this host");
             }
-            match session(&conn, host_name, source).await {
+            match session(&conn, host_name, source, &who, &viewers).await {
                 Ok(()) => log::info!("session from {who} ended"),
                 Err(e) => log::warn!("session from {who} ended: {e}"),
             }
+            viewers.clear(&conn);
             let mut cur = current.lock().expect("lock");
             if cur
                 .as_ref()
@@ -382,6 +470,8 @@ async fn session(
     conn: &Connection,
     host_name: String,
     source: Arc<dyn Source>,
+    who: &str,
+    viewers: &Viewers,
 ) -> Result<(), Error> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let hello = match framing::read::<ClientMessage, _>(&mut recv).await? {
@@ -445,6 +535,14 @@ async fn session(
         encoder: started.encoder.clone(),
         audio: started.audio.clone().filter(|_| hello.audio),
     };
+    viewers.set(
+        Viewer {
+            who: who.to_string(),
+            client_name: hello.client_name.clone(),
+            since: SystemTime::now(),
+        },
+        conn,
+    );
     let guard = started.guard;
     let mut input = started.input;
     if input.is_none() {

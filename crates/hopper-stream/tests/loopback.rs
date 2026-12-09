@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hopper_proto::{InputEvent, MouseButton};
 use hopper_stream::host::{
-    self, AllowAll, Authorize, Clipboard, FrameSink, Input, Source, Started, VideoFrame,
+    self, AllowAll, Authorize, Clipboard, FrameSink, Input, Source, Started, VideoFrame, Viewers,
 };
 use hopper_stream::{Codec, Error, Hello, client, clock, quic};
 
@@ -210,6 +210,50 @@ async fn a_new_client_replaces_the_old_one() {
     }
     let why = first.ended().expect("first session ended");
     assert!(why.contains("another client"), "{why}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_sees_who_is_connected_and_can_end_it() {
+    let ep = quic::server("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let viewers = Viewers::default();
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = changes.clone();
+    viewers.on_change(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+    });
+    tokio::spawn(host::serve_with(
+        ep,
+        "loopback-host".into(),
+        Arc::new(AllowAll),
+        Arc::new(Numbers),
+        viewers.clone(),
+    ));
+    assert!(viewers.current().is_none());
+    let (session, _frames) = client::connect(addr, hello()).await.unwrap();
+    let mut seen = None;
+    for _ in 0..50 {
+        seen = viewers.current();
+        if seen.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let v = seen.expect("viewer listed");
+    assert_eq!(v.client_name, "test-client");
+    assert!(v.who.contains("unchecked"), "{}", v.who);
+
+    viewers.disconnect();
+    assert!(viewers.current().is_none());
+    for _ in 0..50 {
+        if session.ended().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let why = session.ended().expect("session ended");
+    assert!(why.contains("host ended"), "{why}");
+    assert!(changes.load(Ordering::SeqCst) >= 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

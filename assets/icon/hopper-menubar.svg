@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 90 740 760" width="1024" height="1024">
+  <!-- macOS menu bar template: black on transparent, the OS tints it. Idle = hollow screen. -->
+  <g fill="#000">
+    <g transform="rotate(-14 400 420)">
+      <path d="M400 430 C330 430 318 250 342 175 C362 115 438 115 458 175 C482 250 470 430 400 430 Z"/>
+    </g>
+    <path d="M600 440 C560 400 566 300 616 258 C666 216 770 214 826 266 C866 304 858 372 824 384 C792 395 770 350 744 336 C718 322 694 340 684 362 C668 400 650 450 600 440 Z"/>
+    <path fill-rule="evenodd" d="M256 396 H768 A56 56 0 0 1 824 452 V710 A56 56 0 0 1 768 766 H256 A56 56 0 0 1 200 710 V452 A56 56 0 0 1 256 396 Z M300 466 V696 H724 V466 Z"/>
+    <path d="M462 742 L562 742 L582 812 L442 812 Z"/>
+    <rect x="372" y="796" width="280" height="48" rx="24"/>
+  </g>
+</svg>

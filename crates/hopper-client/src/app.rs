@@ -8,12 +8,14 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
 };
 use hopper_host::service::{HostConfig, HostHandle, HostStatus};
+use hopper_stream::host::Viewer;
 use hopper_tailscale::{Device, OsKind};
 use hopper_wake::protocol::HostInfo;
 
 use crate::backend::{Backend, Command, Event, Snapshot};
 use crate::model::{self, Connectable, PathQuality};
 use crate::settings::{Settings, StreamSize, Theme};
+use crate::tray::{Tray, TrayAction, TrayState};
 use crate::video::view::{Action, VideoView};
 use crate::video::{Limits, VideoSession};
 
@@ -58,10 +60,26 @@ pub struct HopperApp {
     host: Option<HostHandle>,
     /// "Quit Hopper" was pressed: let the window close even while hosting.
     quitting: bool,
+    /// Menu bar / notification area icon (macOS and Windows).
+    tray: Option<Tray>,
+    /// The window is hidden and only the tray icon is left.
+    hidden: bool,
+    /// Start at login is on (read from the OS, not from settings).
+    login_enabled: bool,
+    login_error: Option<String>,
+    /// Another launch of Hopper asked this one to show its window.
+    show_requests: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl HopperApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool, connect: Option<std::net::SocketAddr>) -> Self {
+    /// `background`: started at login, so stay hidden in the tray.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        demo: bool,
+        connect: Option<std::net::SocketAddr>,
+        background: bool,
+        primary: Option<crate::instance::Primary>,
+    ) -> Self {
         let settings_path = if demo {
             None
         } else {
@@ -80,6 +98,24 @@ impl HopperApp {
             s.spacing.button_padding = vec2(10.0, 4.0);
         });
         let backend = Backend::spawn(cc.egui_ctx.clone(), demo);
+        let tray = match Tray::new(&cc.egui_ctx) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                log::info!("no tray icon: {e}");
+                None
+            }
+        };
+        if background {
+            if tray.is_some() {
+                crate::tray::set_dock_icon(false);
+            } else {
+                // Nowhere to come back from: show the window after all.
+                cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            }
+        }
+        if !demo {
+            crate::login::refresh();
+        }
         let mut app = HopperApp {
             demo,
             saved_settings: settings.clone(),
@@ -98,6 +134,14 @@ impl HopperApp {
             connect_arg: connect,
             host: None,
             quitting: false,
+            hidden: background && tray.is_some(),
+            tray,
+            login_enabled: !demo && crate::login::is_enabled(),
+            login_error: None,
+            show_requests: primary.map(|p| {
+                let ctx = cc.egui_ctx.clone();
+                p.serve(move || ctx.request_repaint())
+            }),
         };
         app.refresh();
         app.ask_relay_hosts();
@@ -163,19 +207,105 @@ impl HopperApp {
         }
     }
 
-    /// While hosting, the close button minimizes the window so the machine
-    /// stays reachable. Quit from the status bar (or Cmd+Q on macOS).
+    /// While hosting, the close button hides the window to the menu bar /
+    /// notification area (or minimizes it where there's no tray icon) so the
+    /// machine stays reachable. Quit from the tray menu or the status bar.
     fn handle_close(&mut self, ctx: &egui::Context) {
         let keep = self.host.is_some() && self.settings.keep_hosting_when_closed && !self.quitting;
         if keep && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            if self.tray.is_some() {
+                self.hide_window(ctx);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
         }
+    }
+
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        self.hidden = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        crate::tray::set_dock_icon(false);
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        crate::tray::set_dock_icon(true);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // The list may be stale after a while hidden.
+        self.refresh();
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
+        if self.hidden {
+            // Some platforms ignore Close for a hidden window.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Acts on tray menu picks and keeps the icon and menu current. Runs
+    /// while the window is hidden too.
+    fn handle_tray(&mut self, ctx: &egui::Context) {
+        let Some(tray) = &self.tray else { return };
+        for action in tray.poll() {
+            match action {
+                TrayAction::ShowWindow => self.show_window(ctx),
+                TrayAction::ToggleHosting => self.settings.host_enabled = !self.settings.host_enabled,
+                TrayAction::Disconnect => {
+                    if let Some(h) = &self.host {
+                        h.viewers().disconnect();
+                    }
+                }
+                TrayAction::Quit => self.quit(ctx),
+            }
+        }
+        let state = self.tray_state();
+        if let Some(tray) = &mut self.tray {
+            tray.show(&state);
+        }
+    }
+
+    fn tray_state(&self) -> TrayState {
+        TrayState {
+            hosting: self.settings.host_enabled,
+            status: match self.host_summary() {
+                Some((_, text, _)) => text,
+                None => "Not hosting".into(),
+            },
+            viewer: self.viewer().map(|v| v.client_name),
+        }
+    }
+
+    /// Who is controlling this machine right now.
+    fn viewer(&self) -> Option<Viewer> {
+        self.host.as_ref()?.viewers().current()
+    }
+
+    /// "MacBook-Air connected for 5 min" and a Disconnect button.
+    fn viewer_line(&self, ui: &mut Ui) {
+        let Some(v) = self.viewer() else { return };
+        let mins = v.since.elapsed().map(|d| d.as_secs() / 60).unwrap_or_default();
+        let since = match mins {
+            0 => "just now".to_string(),
+            1..60 => format!("for {mins} min"),
+            _ => format!("for {} h {} min", mins / 60, mins % 60),
+        };
+        dot(ui, GREEN);
+        ui.label(RichText::new(format!("{} connected {since}", v.client_name)).strong())
+            .on_hover_text(format!("{} is controlling this machine.", v.who));
+        if ui
+            .small_button("Disconnect")
+            .on_hover_text("End their session. They can connect again.")
+            .clicked()
+            && let Some(h) = &self.host
+        {
+            h.viewers().disconnect();
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(30));
     }
 
     /// (dot colour, one-line status, longer hint) for the host.
@@ -288,6 +418,10 @@ impl HopperApp {
                 let resp = ui.label(text);
                 if let Some(h) = hint {
                     resp.on_hover_text(h);
+                }
+                if self.viewer().is_some() {
+                    ui.separator();
+                    self.viewer_line(ui);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -697,13 +831,49 @@ impl HopperApp {
                 ui.label(RichText::new(h).color(weak));
             }
         }
+        if self.viewer().is_some() {
+            ui.horizontal(|ui| self.viewer_line(ui));
+        }
+        let where_to = if self.tray.is_some() {
+            if cfg!(target_os = "macos") {
+                "it hides to the menu bar"
+            } else {
+                "it hides to the notification area"
+            }
+        } else {
+            "it minimizes instead"
+        };
         ui.add_enabled(
             self.settings.host_enabled,
             egui::Checkbox::new(
                 &mut self.settings.keep_hosting_when_closed,
-                "Keep hosting when the window is closed (it minimizes instead)",
+                format!("Keep hosting when the window is closed ({where_to})"),
             ),
         );
+        if crate::login::SUPPORTED && !self.demo {
+            let mut on = self.login_enabled;
+            let label = if self.tray.is_some() {
+                "Start Hopper when I log in (hidden, in the menu bar or notification area)"
+            } else {
+                "Start Hopper when I log in"
+            };
+            if ui.checkbox(&mut on, label).changed() {
+                self.login_error = crate::login::set(on).err();
+                self.login_enabled = crate::login::is_enabled();
+            }
+            if self.settings.host_enabled && !self.login_enabled {
+                ui.label(
+                    RichText::new(
+                        "Without this, the machine can only be reached after you open Hopper on it \
+                         (for example after a restart or a wake).",
+                    )
+                    .color(weak),
+                );
+            }
+            if let Some(e) = &self.login_error {
+                ui.colored_label(RED, e);
+            }
+        }
     }
 
     fn wake_mapping(&mut self, ui: &mut Ui) {
@@ -757,9 +927,20 @@ impl HopperApp {
 }
 
 impl eframe::App for HopperApp {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    /// Runs before every frame, and also while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
-        self.sync_host(ui.ctx());
+        if self.show_requests.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) {
+            self.show_window(ctx);
+        }
+        self.handle_tray(ctx);
+        self.sync_host(ctx);
+        if self.hidden {
+            self.persist_settings();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.handle_close(ui.ctx());
 
         if let Some(addr) = self.connect_arg.take() {

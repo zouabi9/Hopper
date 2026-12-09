@@ -12,8 +12,11 @@
 mod app;
 mod backend;
 mod demo;
+mod instance;
+mod login;
 mod model;
 mod settings;
+mod tray;
 mod video;
 mod wake;
 
@@ -31,9 +34,24 @@ fn main() -> eframe::Result {
         .skip_while(|a| a != "--connect")
         .nth(1)
         .map(|a| parse_addr(&a).unwrap_or_else(|e| panic!("--connect {a}: {e}")));
+    // Opening Hopper again brings the running one forward.
+    let primary = if demo || connect.is_some() {
+        None
+    } else {
+        match instance::claim() {
+            Some(p) => Some(p),
+            None => {
+                log::info!("Hopper is already running; showed its window");
+                return Ok(());
+            }
+        }
+    };
+    // Started at login: only the tray icon until you open the window.
+    let background = std::env::args().any(|a| a == login::BACKGROUND_ARG);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hopper")
+            .with_visible(!(background && tray::SUPPORTED))
             .with_inner_size([720.0, 520.0])
             .with_min_inner_size([480.0, 360.0])
             .with_icon(window_icon()),
@@ -55,7 +73,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Hopper",
         options,
-        Box::new(move |cc| Ok(Box::new(app::HopperApp::new(cc, demo, connect)))),
+        Box::new(move |cc| Ok(Box::new(app::HopperApp::new(cc, demo, connect, background, primary)))),
     )
 }
 
@@ -82,7 +100,7 @@ fn headless_host() -> ! {
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    match rt.block_on(service::run(config, |_| {}, stop)) {
+    match rt.block_on(service::run(config, Default::default(), |_| {}, stop)) {
         Ok(()) => std::process::exit(0),
         Err(e) => {
             log::error!("{e}");

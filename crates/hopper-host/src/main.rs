@@ -29,7 +29,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    if let Err(e) = rt.block_on(service::run(args, |_| {}, async {
+    if let Err(e) = rt.block_on(service::run(args, Default::default(), |_| {}, async {
         let _ = tokio::signal::ctrl_c().await;
     })) {
         log::error!("{e}");
