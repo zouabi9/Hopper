@@ -205,6 +205,8 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(windows)]
+    hopper_host::win::keep_mta_alive();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
