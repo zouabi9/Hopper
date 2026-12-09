@@ -94,6 +94,7 @@ mod tests {
             codecs,
             max_width: max_w,
             max_height: max_h,
+            audio: false,
             max_fps: 60,
         }
     }

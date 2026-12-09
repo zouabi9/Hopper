@@ -8,6 +8,7 @@
 //! 16 ms apart instead of the first being replaced by the second. When the
 //! queue is full the oldest is dropped, so latency stays bounded.
 
+pub mod audio;
 pub mod clipboard;
 pub mod decode;
 pub mod input;
@@ -88,6 +89,8 @@ pub struct Limits {
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
+    /// Ask the host for its sound.
+    pub audio: bool,
 }
 
 impl VideoSession {
@@ -122,6 +125,7 @@ impl VideoSession {
             max_width: limits.max_width,
             max_height: limits.max_height,
             max_fps: limits.max_fps,
+            audio: limits.audio,
         };
         {
             let (shared, decoder) = (shared.clone(), decoder.clone());

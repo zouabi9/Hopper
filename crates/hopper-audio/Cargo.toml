@@ -1,0 +1,13 @@
+[package]
+name = "hopper-audio"
+description = "Hopper audio: Opus encode/decode (pure Rust), resampling and a playout buffer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"
+# Pure Rust Opus (port of libopus 1.6): no CMake or C toolchain needed, and
+# its packets interoperate with libopus.
+opus-rs = "0.1.42"

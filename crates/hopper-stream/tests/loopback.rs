@@ -69,6 +69,7 @@ impl Source for Numbers {
         assert_eq!(hello.client_name, "test-client");
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
+        let audio = hello.audio;
         std::thread::spawn(move || {
             let mut n = 0u32;
             while !s.load(Ordering::Acquire) {
@@ -80,6 +81,9 @@ impl Source for Numbers {
                     capture_time_us: clock::now_us(),
                     encode_time: Duration::from_millis(2),
                 }) {
+                    break;
+                }
+                if audio && !sink.send_audio(&[n as u8; 40], clock::now_us()) {
                     break;
                 }
                 n += 1;
@@ -95,6 +99,7 @@ impl Source for Numbers {
             guard: Box::new(Stop(stop)),
             input: Some(Box::<LogInput>::default()),
             clipboard: Some(Box::new(TestClipboard)),
+            audio: Some("numbers".into()),
         })
     }
 }
@@ -117,6 +122,7 @@ fn hello() -> Hello {
         max_width: 1920,
         max_height: 1080,
         max_fps: 60,
+        audio: false,
     }
 }
 
@@ -274,7 +280,10 @@ async fn clipboard_syncs_both_ways_without_echo() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(CLIPBOARD.lock().unwrap().as_deref(), Some("from the client"));
+    assert_eq!(
+        CLIPBOARD.lock().unwrap().as_deref(),
+        Some("from the client")
+    );
 
     // Host -> client, and neither the old host text nor the client's own
     // text comes back.
@@ -290,4 +299,37 @@ async fn clipboard_syncs_both_ways_without_echo() {
     assert_eq!(got.as_deref(), Some("copied on the host"));
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(session.take_clipboard(), None, "no repeats");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audio_packets_arrive_numbered_when_asked_for() {
+    let addr = start_host(Arc::new(AllowAll));
+    let (session, _frames) = client::connect(addr, hello()).await.unwrap();
+    assert_eq!(session.welcome.audio, None, "not asked for");
+    drop(session);
+
+    let mut h = hello();
+    h.audio = true;
+    let (session, _frames) = client::connect(addr, h).await.unwrap();
+    assert_eq!(session.welcome.audio.as_deref(), Some("numbers"));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let got = got.clone();
+        session.on_audio(Box::new(move |seq, _t, opus| {
+            got.lock().unwrap().push((seq, opus.len()));
+        }));
+    }
+    for _ in 0..100 {
+        if got.lock().unwrap().len() >= 20 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let got = got.lock().unwrap();
+    assert!(got.len() >= 20, "{} packets", got.len());
+    assert!(got.iter().all(|(_, len)| *len == 40));
+    assert!(
+        got.windows(2).all(|w| w[1].0 > w[0].0),
+        "sequence numbers count up"
+    );
 }

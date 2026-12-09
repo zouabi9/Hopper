@@ -11,10 +11,10 @@ pub mod annexb;
 pub mod hid;
 
 /// Bumped whenever a message changes shape.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// QUIC ALPN identifier; changes with [`PROTOCOL_VERSION`].
-pub const ALPN: &[u8] = b"hopper/2";
+pub const ALPN: &[u8] = b"hopper/3";
 
 /// UDP port the host listens on (on its Tailscale address).
 pub const DEFAULT_PORT: u16 = 9010;
@@ -36,6 +36,8 @@ pub struct Hello {
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
+    /// Send the host's sound (Opus, see [`AudioPacketHeader`]).
+    pub audio: bool,
 }
 
 /// Host's answer to [`Hello`].
@@ -49,6 +51,47 @@ pub struct Welcome {
     pub fps: u32,
     /// Human-readable encoder, e.g. "NVIDIA H.264 Encoder MFT (hardware)".
     pub encoder: String,
+    /// Audio is coming: Opus, 48 kHz stereo, 10 ms packets. `None` if the
+    /// client didn't ask or the host can't capture sound.
+    pub audio: Option<String>,
+}
+
+/// First byte of every datagram: what it carries.
+pub mod datagram {
+    pub const VIDEO: u8 = 0;
+    pub const AUDIO: u8 = 1;
+}
+
+/// Header of an audio datagram; one Opus packet follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioPacketHeader {
+    /// Counts up by one per packet, so the client can tell loss from silence.
+    pub seq: u32,
+    /// Host clock (microseconds) when the sound was captured.
+    pub capture_time_us: u64,
+}
+
+impl AudioPacketHeader {
+    /// Including the [`datagram::AUDIO`] kind byte.
+    pub const LEN: usize = 13;
+
+    pub fn write(&self, out: &mut [u8; Self::LEN]) {
+        out[0] = datagram::AUDIO;
+        out[1..5].copy_from_slice(&self.seq.to_le_bytes());
+        out[5..13].copy_from_slice(&self.capture_time_us.to_le_bytes());
+    }
+
+    pub fn read(datagram: &[u8]) -> Option<(Self, &[u8])> {
+        let (h, payload) = datagram.split_at_checked(Self::LEN)?;
+        (h[0] == datagram::AUDIO).then_some(())?;
+        Some((
+            Self {
+                seq: u32::from_le_bytes(h[1..5].try_into().ok()?),
+                capture_time_us: u64::from_le_bytes(h[5..13].try_into().ok()?),
+            },
+            payload,
+        ))
+    }
 }
 
 /// Once-a-second numbers from the host, for the stats overlay.
@@ -149,31 +192,36 @@ pub struct VideoFragmentHeader {
 }
 
 impl VideoFragmentHeader {
-    /// Encoded size: fixed, so the payload per datagram is easy to compute.
-    pub const LEN: usize = 17;
+    /// Encoded size, including the [`datagram::VIDEO`] kind byte: fixed, so
+    /// the payload per datagram is easy to compute.
+    pub const LEN: usize = 18;
 
     pub fn write(&self, out: &mut [u8; Self::LEN]) {
-        out[0..4].copy_from_slice(&self.frame_id.to_le_bytes());
-        out[4..6].copy_from_slice(&self.fragment_index.to_le_bytes());
-        out[6..8].copy_from_slice(&self.fragment_count.to_le_bytes());
-        out[8] = self.keyframe as u8;
-        out[9..17].copy_from_slice(&self.capture_time_us.to_le_bytes());
+        out[0] = datagram::VIDEO;
+        out[1..5].copy_from_slice(&self.frame_id.to_le_bytes());
+        out[5..7].copy_from_slice(&self.fragment_index.to_le_bytes());
+        out[7..9].copy_from_slice(&self.fragment_count.to_le_bytes());
+        out[9] = self.keyframe as u8;
+        out[10..18].copy_from_slice(&self.capture_time_us.to_le_bytes());
     }
 
     /// Splits a datagram into its header and payload. `None` if it is too
     /// short or malformed.
     pub fn read(datagram: &[u8]) -> Option<(Self, &[u8])> {
         let (h, payload) = datagram.split_at_checked(Self::LEN)?;
+        if h[0] != datagram::VIDEO {
+            return None;
+        }
         let header = Self {
-            frame_id: u32::from_le_bytes(h[0..4].try_into().ok()?),
-            fragment_index: u16::from_le_bytes(h[4..6].try_into().ok()?),
-            fragment_count: u16::from_le_bytes(h[6..8].try_into().ok()?),
-            keyframe: match h[8] {
+            frame_id: u32::from_le_bytes(h[1..5].try_into().ok()?),
+            fragment_index: u16::from_le_bytes(h[5..7].try_into().ok()?),
+            fragment_count: u16::from_le_bytes(h[7..9].try_into().ok()?),
+            keyframe: match h[9] {
                 0 => false,
                 1 => true,
                 _ => return None,
             },
-            capture_time_us: u64::from_le_bytes(h[9..17].try_into().ok()?),
+            capture_time_us: u64::from_le_bytes(h[10..18].try_into().ok()?),
         };
         (header.fragment_count > 0 && header.fragment_index < header.fragment_count)
             .then_some((header, payload))
@@ -218,5 +266,29 @@ mod tests {
             VideoFragmentHeader::read(&buf).is_none(),
             "index must be below count"
         );
+    }
+
+    #[test]
+    fn datagram_kinds_dont_mix() {
+        let mut a = [0u8; AudioPacketHeader::LEN];
+        let h = AudioPacketHeader {
+            seq: 7,
+            capture_time_us: 99,
+        };
+        h.write(&mut a);
+        let mut d = a.to_vec();
+        d.extend_from_slice(&[1; 20]);
+        assert_eq!(AudioPacketHeader::read(&d), Some((h, &[1u8; 20][..])));
+        assert!(VideoFragmentHeader::read(&d).is_none());
+        let mut v = [0u8; VideoFragmentHeader::LEN];
+        VideoFragmentHeader {
+            frame_id: 1,
+            fragment_index: 0,
+            fragment_count: 1,
+            keyframe: false,
+            capture_time_us: 0,
+        }
+        .write(&mut v);
+        assert!(AudioPacketHeader::read(&v).is_none());
     }
 }

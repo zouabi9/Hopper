@@ -498,7 +498,12 @@ impl HopperApp {
 
     fn limits(&self) -> Limits {
         let (max_width, max_height) = self.settings.stream_size.limits();
-        Limits { max_width, max_height, max_fps: self.settings.max_fps }
+        Limits {
+            max_width,
+            max_height,
+            max_fps: self.settings.max_fps,
+            audio: self.settings.audio,
+        }
     }
 
     fn start_session(&mut self, ctx: &egui::Context, d: &Device) {
@@ -609,6 +614,7 @@ impl HopperApp {
                 ui.selectable_value(&mut self.settings.max_fps, 60, "60");
                 ui.selectable_value(&mut self.settings.max_fps, 120, "120");
             });
+            ui.checkbox(&mut self.settings.audio, "Play the host's sound");
             ui.checkbox(
                 &mut self.settings.show_stats,
                 "Show the stats overlay when a session starts (Ctrl+Alt+Shift+S toggles it)",

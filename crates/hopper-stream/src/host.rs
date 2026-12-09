@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hopper_proto::{
-    ClientMessage, Codec, Hello, HostMessage, HostStats, InputEvent, PROTOCOL_VERSION, Welcome,
+    AudioPacketHeader, ClientMessage, Codec, Hello, HostMessage, HostStats, InputEvent,
+    PROTOCOL_VERSION, Welcome,
 };
 use quinn::{Connection, Endpoint, SendDatagramError};
 use tokio::sync::mpsc;
@@ -53,6 +54,9 @@ pub struct Started {
     pub input: Option<Box<dyn Input>>,
     /// Shared with the client (text only). `None` disables clipboard sync.
     pub clipboard: Option<Box<dyn Clipboard>>,
+    /// Describes the sound source when the source sends audio with
+    /// [`FrameSink::send_audio`] (only if [`Hello::audio`] asked for it).
+    pub audio: Option<String>,
 }
 
 /// Clipboard text larger than this isn't synced.
@@ -117,6 +121,7 @@ struct Window {
 struct SinkInner {
     conn: Connection,
     next_frame: AtomicU32,
+    next_audio: AtomicU32,
     keyframe_wanted: AtomicBool,
     closed: AtomicBool,
     /// Running average size of non-keyframes, in bytes.
@@ -134,6 +139,7 @@ impl FrameSink {
         FrameSink(Arc::new(SinkInner {
             conn,
             next_frame: AtomicU32::new(0),
+            next_audio: AtomicU32::new(0),
             // The first frame of a session has to be a keyframe.
             keyframe_wanted: AtomicBool::new(true),
             closed: AtomicBool::new(false),
@@ -248,6 +254,38 @@ impl FrameSink {
         w.keyframes += frame.keyframe as u32;
         w.encode_us += frame.encode_time.as_micros() as u64;
         true
+    }
+
+    /// Sends one Opus packet (10 ms, 48 kHz stereo). Returns false once the
+    /// session is closed. Dropped if the network is backed up: late audio
+    /// is worse than a short gap.
+    pub fn send_audio(&self, opus: &[u8], capture_time_us: u64) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let conn = &self.0.conn;
+        let seq = self.0.next_audio.fetch_add(1, Ordering::Relaxed);
+        let mut header = [0u8; AudioPacketHeader::LEN];
+        AudioPacketHeader {
+            seq,
+            capture_time_us,
+        }
+        .write(&mut header);
+        let mut d = Vec::with_capacity(header.len() + opus.len());
+        d.extend_from_slice(&header);
+        d.extend_from_slice(opus);
+        if conn.max_datagram_size().is_none_or(|m| d.len() > m)
+            || d.len() > conn.datagram_send_buffer_space()
+        {
+            return true;
+        }
+        match conn.send_datagram(d.into()) {
+            Err(SendDatagramError::ConnectionLost(_)) => {
+                self.mark_closed();
+                false
+            }
+            _ => true,
+        }
     }
 
     /// Numbers since the last call, for [`HostMessage::Stats`].
@@ -405,6 +443,7 @@ async fn session(
         height: started.height,
         fps: started.fps,
         encoder: started.encoder.clone(),
+        audio: started.audio.clone().filter(|_| hello.audio),
     };
     let guard = started.guard;
     let mut input = started.input;

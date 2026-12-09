@@ -14,6 +14,7 @@ software = ["dep:openh264"]
 
 [dependencies]
 arboard = { version = "3.7", default-features = false }
+hopper-audio.workspace = true
 hopper-proto.workspace = true
 hopper-stream.workspace = true
 hopper-tailscale = { path = "../hopper-tailscale" }
@@ -23,6 +24,7 @@ openh264 = { version = "0.9", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
+cpal = "0.18"
 windows-capture = "2.0.1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",

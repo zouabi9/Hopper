@@ -2,6 +2,7 @@
 //! hardware-encoded through a Media Foundation encoder (NVENC on NVIDIA
 //! cards, Quick Sync on Intel, AMF on AMD).
 
+pub mod audio;
 pub mod input;
 pub mod mf;
 pub mod stream;
