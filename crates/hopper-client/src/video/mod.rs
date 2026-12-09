@@ -196,8 +196,12 @@ impl VideoSession {
             return (None, None);
         }
         let fps = self.shared.fps.load(Ordering::Acquire).max(1);
-        // A little early is fine: the UI's wakeups aren't exact.
-        let slot = Duration::from_secs_f64(0.8 / fps as f64);
+        // Half a frame interval: enough to spread a burst of two over two
+        // passes, loose enough that a pass which lands a few ms early (UI
+        // passes follow vsync and repaint timers, not the stream) still
+        // shows its picture. At 0.8 of an interval every other pass at 60 Hz
+        // came in just under the gate and the screen ran at 30 fps.
+        let slot = Duration::from_secs_f64(0.5 / fps as f64);
         if let Some(last) = last_shown {
             let since = now.duration_since(last);
             if since < slot {
