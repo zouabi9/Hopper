@@ -40,9 +40,31 @@ struct Shared {
     /// Last converted frame, re-encoded as a keyframe when a client asks for
     /// one while the screen is idle (capture only delivers on change).
     last: Mutex<Option<(Arc<Vec<u8>>, Instant)>>,
+    /// When a frame last went to the encoder. Capture can deliver faster
+    /// than the session's frame rate (Windows 10 ignores the minimum update
+    /// interval), so frames that come too soon wait for the repeater.
+    last_submit: Mutex<Option<Instant>>,
+    /// `last` holds a frame that was held back and not encoded yet.
+    held: AtomicBool,
 }
 
 impl Shared {
+    fn interval(&self) -> Duration {
+        Duration::from_micros(1_000_000 / self.params.fps.max(1) as u64)
+    }
+
+    /// Whether a frame may go to the encoder now; if so, counts it as sent.
+    /// Allows a little early so normal timer jitter doesn't drop frames.
+    fn take_slot(&self, now: Instant) -> bool {
+        let mut last = self.last_submit.lock().expect("lock");
+        let early = self.interval().saturating_sub(Duration::from_millis(2));
+        if last.is_some_and(|t| now.duration_since(t) < early) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
     fn submit(&self, nv12: Arc<Vec<u8>>, captured: Instant) {
         let force = self.sink.take_keyframe_request();
         let ok = self.encoder.submit(Input {
@@ -101,8 +123,15 @@ impl GraphicsCaptureApiHandler for Handler {
             h,
         );
         let nv12 = Arc::new(nv12);
-        s.submit(nv12.clone(), captured);
-        *s.last.lock().expect("lock") = Some((nv12, Instant::now()));
+        *s.last.lock().expect("lock") = Some((nv12.clone(), captured));
+        if s.take_slot(Instant::now()) {
+            s.held.store(false, Ordering::Release);
+            s.submit(nv12, captured);
+        } else {
+            // Too soon after the last one; the repeater sends it when its
+            // slot comes unless a newer frame replaces it first.
+            s.held.store(true, Ordering::Release);
+        }
         Ok(())
     }
 }
@@ -166,6 +195,8 @@ impl Source for WinSource {
             sink: sink.clone(),
             params,
             last: Mutex::new(None),
+            last_submit: Mutex::new(None),
+            held: AtomicBool::new(false),
         });
 
         let settings = Settings::new(
@@ -190,18 +221,38 @@ impl Source for WinSource {
                 .name("keyframe-repeat".into())
                 .spawn(move || {
                     while !stop.load(Ordering::Acquire) && !shared.sink.is_closed() {
-                        std::thread::sleep(Duration::from_millis(50));
-                        if !shared.sink.keyframe_pending() {
+                        std::thread::sleep(Duration::from_millis(2));
+                        let last = || {
+                            shared
+                                .last
+                                .lock()
+                                .expect("lock")
+                                .as_ref()
+                                .map(|(f, at)| (f.clone(), *at))
+                        };
+                        // A frame held back by the frame-rate cap: send it once
+                        // its slot comes, so the last change on screen always
+                        // shows even if nothing changes after it. `held` is
+                        // cleared before reading `last`, so a newer frame
+                        // captured meanwhile is either the one sent here or
+                        // held again for the next slot.
+                        if shared.held.load(Ordering::Acquire) {
+                            if shared.take_slot(Instant::now()) {
+                                shared.held.store(false, Ordering::Release);
+                                if let Some((frame, captured)) = last() {
+                                    shared.submit(frame, captured);
+                                }
+                            }
                             continue;
                         }
-                        let idle = shared
-                            .last
-                            .lock()
-                            .expect("lock")
-                            .as_ref()
-                            .map(|(f, at)| (f.clone(), at.elapsed()));
-                        if let Some((frame, age)) = idle
-                            && age >= Duration::from_millis(100)
+                        let Some((frame, captured)) = last() else {
+                            continue;
+                        };
+                        // Idle screen and the client wants a keyframe:
+                        // re-encode the last frame.
+                        if shared.sink.keyframe_pending()
+                            && captured.elapsed() >= Duration::from_millis(100)
+                            && shared.take_slot(Instant::now())
                         {
                             shared.submit(frame, Instant::now());
                         }

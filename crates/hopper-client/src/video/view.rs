@@ -1,10 +1,11 @@
 //! Drawing the stream: upload the newest picture into a wgpu texture that
 //! egui draws, letterboxed in the window, plus the stats overlay.
 //!
-//! Frame pacing: decoded pictures go into a one-slot mailbox and the UI shows
-//! whatever is newest at each vsync. A frame that arrives while the previous
-//! one is still unshown replaces it, so the screen never falls behind the
-//! stream; the overlay counts those replacements.
+//! Frame pacing: decoded pictures go into a one-slot mailbox and the UI draws
+//! each one as soon as it lands (the window presents without waiting for
+//! vsync, see `main.rs`). A frame that arrives while the previous one is
+//! still unshown replaces it, so the screen never falls behind the stream;
+//! the overlay counts those replacements and the gaps between shown frames.
 
 use std::time::Instant;
 
@@ -37,6 +38,12 @@ pub struct VideoView {
     latency_ms: Window,
     network_ms: Window,
     decode_ms: Window,
+    upload_ms: Window,
+    /// Time between consecutive shown frames.
+    gap_ms: Window,
+    /// Decoded frames replaced before they were shown.
+    replaced: Window,
+    replaced_seen: u64,
     last_shown: Option<Instant>,
     /// The window was resized to the stream once.
     sized: bool,
@@ -131,11 +138,24 @@ impl VideoView {
         path: Option<(PathQuality, String)>,
     ) -> Action {
         let now = Instant::now();
+        let replaced = vs.decode_stats().replaced;
+        if replaced > self.replaced_seen {
+            self.replaced
+                .push(now, (replaced - self.replaced_seen) as f64);
+            self.replaced_seen = replaced;
+        }
         if let Some(d) = vs.take_latest() {
             if let Some(rs) = frame.wgpu_render_state() {
+                let started = Instant::now();
                 self.upload(rs, &d);
+                self.upload_ms
+                    .push(now, started.elapsed().as_secs_f64() * 1000.0);
             }
             self.shown.push(now, 1.0);
+            if let Some(prev) = self.last_shown {
+                self.gap_ms
+                    .push(now, now.duration_since(prev).as_secs_f64() * 1000.0);
+            }
             self.last_shown = Some(now);
             let now_local = now_us();
             if let Some(cap) = d.captured_local_us {
@@ -301,10 +321,24 @@ impl VideoView {
             (
                 "FPS".into(),
                 format!(
-                    "{} shown · {:.0} received · {:.0} sent",
+                    "{} shown · {:.0} received · {:.0} sent · {:.0} replaced",
                     self.shown.count(now),
                     net.fps,
-                    net.host.fps
+                    net.host.fps,
+                    self.replaced.sum(now)
+                ),
+                None,
+            ),
+            (
+                "Display".into(),
+                format!(
+                    "upload {} · gap avg {} max {}",
+                    ms(&self.upload_ms),
+                    ms(&self.gap_ms),
+                    self.gap_ms
+                        .max()
+                        .map(|v| format!("{v:.1} ms"))
+                        .unwrap_or_else(|| "…".into())
                 ),
                 None,
             ),

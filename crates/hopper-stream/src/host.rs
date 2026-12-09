@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use quinn::{Connection, Endpoint, SendDatagramError};
 use tokio::sync::mpsc;
 
 use crate::fragment::fragment;
-use crate::{Error, clock, close, framing};
+use crate::{Error, clock, close, framing, quic};
 
 /// Decides whether a remote address may open a session. `Ok` carries a name
 /// for logs (e.g. `you@example.com on macbook-air`), `Err` the reason.
@@ -67,8 +67,18 @@ pub struct VideoFrame<'a> {
     pub encode_time: Duration,
 }
 
+/// Video allowed to wait in QUIC's send queue before new non-keyframes are
+/// skipped: about this many average frames, and never less than
+/// [`QUEUE_MIN`]. Anything queued behind that only arrives late.
+const QUEUE_FRAMES: usize = 3;
+const QUEUE_MIN: usize = 64 * 1024;
+
 #[derive(Default)]
 struct Window {
+    /// Frames skipped because the send queue was too deep.
+    skipped: u32,
+    /// Deepest send queue seen, in bytes.
+    queue_max: usize,
     frames: u32,
     bytes: u64,
     keyframes: u32,
@@ -81,6 +91,8 @@ struct SinkInner {
     next_frame: AtomicU32,
     keyframe_wanted: AtomicBool,
     closed: AtomicBool,
+    /// Running average size of non-keyframes, in bytes.
+    avg_frame: AtomicUsize,
     window: Mutex<Window>,
 }
 
@@ -97,6 +109,7 @@ impl FrameSink {
             // The first frame of a session has to be a keyframe.
             keyframe_wanted: AtomicBool::new(true),
             closed: AtomicBool::new(false),
+            avg_frame: AtomicUsize::new(0),
             window: Mutex::new(Window::default()),
         }))
     }
@@ -159,10 +172,32 @@ impl FrameSink {
             }
         };
         let total: usize = dgrams.iter().map(|d| d.len()).sum();
-        if !frame.keyframe && total > conn.datagram_send_buffer_space() {
-            log::debug!("frame {id} skipped: send buffer full");
-            self.request_keyframe();
-            return true;
+        // What is still waiting from earlier frames. Congestion control lets
+        // datagrams out at the rate the network takes; when that is slower
+        // than the video, every frame queued behind arrives later than the
+        // last, so skip it and catch up with a keyframe instead.
+        let queued = quic::DATAGRAM_SEND_BUFFER.saturating_sub(conn.datagram_send_buffer_space());
+        let avg = self.0.avg_frame.load(Ordering::Relaxed);
+        let budget = (avg * QUEUE_FRAMES).max(QUEUE_MIN);
+        {
+            let mut w = self.0.window.lock().expect("sink stats lock");
+            w.queue_max = w.queue_max.max(queued);
+        }
+        if !frame.keyframe {
+            self.0.avg_frame.store(
+                if avg == 0 {
+                    total
+                } else {
+                    (avg * 7 + total) / 8
+                },
+                Ordering::Relaxed,
+            );
+            if queued > budget || total > conn.datagram_send_buffer_space() {
+                log::debug!("frame {id} skipped: {queued} bytes still queued");
+                self.0.window.lock().expect("sink stats lock").skipped += 1;
+                self.request_keyframe();
+                return true;
+            }
         }
         for d in dgrams {
             match conn.send_datagram(d) {
@@ -192,6 +227,14 @@ impl FrameSink {
         let mut w = self.0.window.lock().expect("sink stats lock");
         let window = std::mem::take(&mut *w);
         w.started = Some(Instant::now());
+        drop(w);
+        if window.skipped > 0 {
+            log::info!(
+                "skipped {} frames: the network took video slower than it was made (up to {} KB queued)",
+                window.skipped,
+                window.queue_max / 1024
+            );
+        }
         let secs = window
             .started
             .map(|s| s.elapsed().as_secs_f32())

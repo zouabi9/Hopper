@@ -279,6 +279,18 @@ impl Window {
             .count()
     }
 
+    pub fn sum(&self, now: Instant) -> f64 {
+        self.samples
+            .iter()
+            .filter(|(t, _)| now.duration_since(*t) <= Duration::from_secs(1))
+            .map(|(_, v)| v)
+            .sum()
+    }
+
+    pub fn max(&self) -> Option<f64> {
+        self.samples.iter().map(|(_, v)| *v).reduce(f64::max)
+    }
+
     pub fn mean(&self) -> Option<f64> {
         (!self.samples.is_empty())
             .then(|| self.samples.iter().map(|(_, v)| v).sum::<f64>() / self.samples.len() as f64)
