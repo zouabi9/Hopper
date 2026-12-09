@@ -14,6 +14,7 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::{RenderState, wgpu};
 
+use super::audio::{self, AudioOut};
 use super::clipboard::ClipboardSync;
 use super::input::{self, InputCapture, Local};
 use crate::settings::Settings;
@@ -60,6 +61,8 @@ pub struct VideoView {
     input: Option<InputCapture>,
     /// `None` when clipboard sharing is off in Settings.
     clipboard: Option<ClipboardSync>,
+    /// Playing, or why not.
+    audio: Option<Result<AudioOut, String>>,
 }
 
 impl VideoView {
@@ -154,6 +157,7 @@ impl VideoView {
 
     /// Frees the GPU texture; call when the session ends.
     pub fn release(&mut self, rs: Option<&RenderState>) {
+        self.audio = None;
         if let (Some(t), Some(rs)) = (self.texture.take(), rs) {
             rs.renderer.write().free_texture(&t.id);
         }
@@ -251,6 +255,13 @@ impl VideoView {
                 });
             }
             State::Streaming(welcome) => {
+                if welcome.audio.is_some() && self.audio.is_none() {
+                    let out = audio::start(vs);
+                    if let Err(e) = &out {
+                        log::warn!("no sound: {e}");
+                    }
+                    self.audio = Some(out);
+                }
                 if !self.sized {
                     self.sized = true;
                     fit_window(ui.ctx(), welcome.width, welcome.height);
@@ -473,6 +484,22 @@ impl VideoView {
                     net.rtt.as_secs_f64() * 1000.0,
                     net.max_datagram
                 ),
+                None,
+            ),
+            (
+                "Audio".into(),
+                match (&welcome.audio, &self.audio) {
+                    (None, _) => "off".into(),
+                    (Some(_), Some(Ok(a))) => {
+                        let s = a.stats();
+                        format!(
+                            "{:.0} ms buffered · {} concealed · {} underruns · {}",
+                            s.buffered_ms, s.concealed, s.underruns, a.device
+                        )
+                    }
+                    (Some(_), Some(Err(e))) => e.clone(),
+                    (Some(src), None) => src.clone(),
+                },
                 None,
             ),
             (

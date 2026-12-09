@@ -76,6 +76,8 @@ pub struct Settings {
     pub swap_cmd_ctrl: bool,
     /// Sync copied text with the host during a session.
     pub share_clipboard: bool,
+    /// Play the host's sound.
+    pub audio: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +95,7 @@ impl Default for Settings {
             keep_hosting_when_closed: true,
             swap_cmd_ctrl: true,
             share_clipboard: true,
+            audio: true,
         }
     }
 }

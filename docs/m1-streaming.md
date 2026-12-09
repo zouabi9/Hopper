@@ -77,7 +77,7 @@ A Mac host works the same way (`cargo run --release -p hopper-host` on the Mac m
 
 ## Not yet
 
-- Audio (M2). Keyboard, mouse and clipboard: [m2-input.md](m2-input.md).
+- Keyboard, mouse, clipboard and sound: see [m2-input.md](m2-input.md).
 - Zero-copy GPU paths: D3D11 video processor into NVENC on Windows, IOSurface → Metal texture on the Mac client.
 - Adaptive bitrate and reconnect (M3). The bitrate is fixed per session for now (`--bitrate` overrides it).
 - Hardware decode on Windows clients.

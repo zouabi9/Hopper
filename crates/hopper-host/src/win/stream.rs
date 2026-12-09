@@ -300,20 +300,37 @@ impl Source for WinSource {
                 .map_err(|e| e.to_string())?
         };
 
+        // Sound is a bonus: a session without it still streams.
+        let (audio, audio_capture) = if hello.audio {
+            match super::audio::start(sink.clone()) {
+                Ok((desc, c)) => (Some(desc), Some(c)),
+                Err(e) => {
+                    log::warn!("no sound for this session: {e}");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
         Ok(Started {
             codec: params.codec,
             width: params.width,
             height: params.height,
             fps: params.fps,
             encoder: name,
-            guard: Box::new(Session {
-                capture: Some(capture),
-                stop,
-                repeater: Some(repeater),
-                shared: Some(shared),
-            }),
+            guard: Box::new((
+                audio_capture,
+                Session {
+                    capture: Some(capture),
+                    stop,
+                    repeater: Some(repeater),
+                    shared: Some(shared),
+                },
+            )),
             input: Some(Box::new(super::input::injector())),
             clipboard: crate::clipboard::system(),
+            audio,
         })
     }
 }

@@ -143,6 +143,26 @@ impl Source for MacSource {
             last: None,
             last_pts_us: 0,
         }));
+        // System sound rides along in the same ScreenCaptureKit stream.
+        let on_audio: Option<capture::AudioHandler> = if hello.audio {
+            let encoder = Mutex::new(hopper_audio::Encoder::new(
+                capture::AUDIO_RATE,
+                capture::AUDIO_CHANNELS,
+            )?);
+            let sink = sink.clone();
+            Some(Box::new(move |pcm: &[f32], _rate, channels| {
+                if channels != capture::AUDIO_CHANNELS {
+                    return;
+                }
+                let now = clock::now_us();
+                encoder.lock().expect("audio encoder").push(pcm, |p| {
+                    sink.send_audio(p, now);
+                });
+            }))
+        } else {
+            None
+        };
+        let audio = hello.audio.then(|| "system sound (ScreenCaptureKit, 48 kHz)".to_string());
         let capture = {
             let (encoding, sink) = (encoding.clone(), sink.clone());
             display
@@ -162,6 +182,7 @@ impl Source for MacSource {
                         let retained = unsafe { CFRetained::retain(NonNull::from(image)) };
                         e.last = Some((SendBox(retained), Instant::now()));
                     }),
+                    on_audio,
                 )
                 .map_err(|e| e.to_string())?
         };
@@ -206,6 +227,7 @@ impl Source for MacSource {
             input: super::input::ensure_permission()
                 .then(|| Box::new(super::input::injector(display_id)) as _),
             clipboard: crate::clipboard::system(),
+            audio,
         })
     }
 }

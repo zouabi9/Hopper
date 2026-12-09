@@ -1,6 +1,6 @@
-# M2: keyboard, mouse and clipboard
+# M2: keyboard, mouse, clipboard and sound
 
-The client's keyboard and mouse now control the host while a session is open, and copied text moves between the two machines.
+The client's keyboard and mouse now control the host while a session is open, copied text moves between the two machines, and the host's sound plays on the client.
 
 ## How it works
 
@@ -26,6 +26,16 @@ Text only, both ways, up to 1 MB (Settings → Keyboard and mouse → Share the 
 - Nothing echoes back, and the PC's old clipboard isn't pushed onto the Mac when you connect.
 - Line endings are converted (`\r\n` on Windows, `\n` on macOS).
 
+## Sound
+
+The host's system sound (what its speakers would play) plays on the client. Settings → Streaming → "Play the host's sound" turns it off.
+
+- **Capture**: WASAPI loopback of the PC's default output device; ScreenCaptureKit on a Mac host (same Screen Recording permission as video, the Hopper app's own sound excluded).
+- **Codec**: Opus, 48 kHz stereo, 10 ms packets at 128 kbit/s, using [opus-rs](https://crates.io/crates/opus-rs), a pure-Rust port of libopus, so nothing extra (CMake, C libraries) is needed to build.
+- **Transport**: QUIC datagrams like video, numbered so the client can tell loss (concealed by Opus) from silence. Protocol version 3: both machines need this build.
+- **Playback**: about 40 ms buffered. If it runs dry it goes quiet and refills; if it builds past 120 ms the oldest sound is dropped so the delay never grows. The stats overlay's **Audio** row shows the buffer, concealed packets, underruns and the output device.
+- `--test-pattern` beeps at 440 Hz at the start of every second, for checking sound without capture.
+
 ## In the session window
 
 - **Control** (toolbar) turns input on and off. Off = view only.
@@ -47,6 +57,7 @@ Known limits: ⌘Tab, ⌘Space and Cmd+Q on the Mac client are taken by macOS (u
    - **Keys → Start menu** opens the Start menu; **Keys → Switch window** switches.
    - Hold a key, then ⌘Tab away on the Mac: the key stops repeating on the PC.
    - Turn **Control** off: the PC ignores the Mac's keyboard and mouse.
+   - Play a video on the PC: the sound comes out of the Mac. The overlay's Audio row should show about 40 ms buffered and underruns staying near 0.
 4. If something misbehaves, run the host with `RUST_LOG=debug` and note what you pressed.
 
 A Mac host works the same; the first session asks for Accessibility permission. Allow it in System Settings → Privacy & Security → Accessibility, then reconnect (restart `hopper-host` if it still says view-only).

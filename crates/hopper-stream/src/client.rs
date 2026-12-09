@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hopper_proto::{ClientMessage, Hello, HostMessage, HostStats, InputEvent, Welcome};
+use hopper_proto::{
+    AudioPacketHeader, ClientMessage, Hello, HostMessage, HostStats, InputEvent, Welcome, datagram,
+};
 use quinn::{Connection, ConnectionError, Endpoint};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
@@ -66,7 +68,11 @@ struct Shared {
     ended: Mutex<Option<String>>,
     /// Newest text copied on the host, not yet taken.
     clipboard: Mutex<Option<String>>,
+    audio: Mutex<Option<AudioHandler>>,
 }
+
+/// Called for each audio packet: sequence number, host capture time, Opus.
+pub type AudioHandler = Box<dyn FnMut(u32, u64, &[u8]) + Send>;
 
 /// An open session. Dropping it closes the connection.
 pub struct Session {
@@ -118,6 +124,7 @@ pub async fn connect(
         need_keyframe: AtomicBool::new(false),
         ended: Mutex::new(None),
         clipboard: Mutex::new(None),
+        audio: Mutex::new(None),
     });
     let (control, control_rx) = unbounded_channel();
     // Measure the clock offset right away so latency shows up quickly.
@@ -171,6 +178,12 @@ impl Session {
     /// Sends keyboard or mouse input to the host, in order.
     pub fn send_input(&self, event: InputEvent) {
         let _ = self.control.send(ClientMessage::Input(event));
+    }
+
+    /// Where audio packets go (if the host sends audio); replaces any
+    /// earlier handler. Runs on the network task, so keep it quick.
+    pub fn on_audio(&self, handler: AudioHandler) {
+        *self.shared.audio.lock().expect("lock") = Some(handler);
     }
 
     /// Puts text on the host's clipboard.
@@ -300,6 +313,14 @@ async fn receive_video(
         tokio::select! {
             d = conn.read_datagram() => {
                 let Ok(d) = d else { break };
+                if d.first() == Some(&datagram::AUDIO) {
+                    if let Some((h, opus)) = AudioPacketHeader::read(&d)
+                        && let Some(handler) = shared.audio.lock().expect("lock").as_mut()
+                    {
+                        handler(h.seq, h.capture_time_us, opus);
+                    }
+                    continue;
+                }
                 let now = Instant::now();
                 window_bytes += d.len() as u64;
                 let Some(f) = reasm.push(&d, now) else { continue };

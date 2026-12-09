@@ -32,8 +32,21 @@ async fn test_pattern_streams_and_decodes() {
         max_width: 640,
         max_height: 480,
         max_fps: 30,
+        audio: true,
     };
     let (session, frames) = client::connect(addr, hello).await.unwrap();
+    assert!(session.welcome.audio.is_some(), "the pattern beeps");
+    let audio = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let audio = audio.clone();
+        let mut dec = hopper_audio::Decoder::new().unwrap();
+        session.on_audio(Box::new(move |seq, _, opus| {
+            let mut pcm = Vec::new();
+            dec.decode(Some(opus), &mut pcm);
+            let peak = pcm.iter().fold(0f32, |m, v| m.max(v.abs()));
+            audio.lock().unwrap().push((seq, peak));
+        }));
+    }
     assert_eq!((session.welcome.width, session.welcome.height), (640, 360));
     assert_eq!(session.welcome.fps, 30);
 
@@ -55,4 +68,18 @@ async fn test_pattern_streams_and_decodes() {
     .unwrap();
     assert!(sizes.len() >= 14, "decoded {} of 15", sizes.len());
     assert!(sizes.iter().all(|s| *s == (640, 360)));
+
+    // Half a second of frames at 30 fps took about as long: ~50 packets of
+    // 10 ms audio, and one beep at the start of the first second.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let audio = audio.lock().unwrap();
+    assert!(audio.len() >= 40, "{} audio packets", audio.len());
+    assert!(
+        audio.windows(2).all(|w| w[1].0 == w[0].0 + 1),
+        "no gaps on localhost"
+    );
+    assert!(
+        audio.iter().any(|(_, peak)| *peak > 0.1),
+        "the beep is audible"
+    );
 }

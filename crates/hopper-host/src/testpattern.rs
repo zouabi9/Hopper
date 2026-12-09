@@ -52,6 +52,7 @@ impl Source for TestPattern {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let sink_audio = sink.clone();
         let (w, h) = (p.width as usize, p.height as usize);
         let interval = Duration::from_secs_f64(1.0 / p.fps as f64);
         std::thread::Builder::new()
@@ -101,6 +102,13 @@ impl Source for TestPattern {
             })
             .map_err(|e| e.to_string())?;
 
+        let audio = if hello.audio {
+            spawn_beeps(sink_audio, stop.clone())?;
+            Some("test beep (440 Hz, once a second)".into())
+        } else {
+            None
+        };
+
         Ok(Started {
             codec: Codec::H264,
             width: p.width,
@@ -111,8 +119,51 @@ impl Source for TestPattern {
             // A test pattern has no desktop to control.
             input: None,
             clipboard: None,
+            audio,
         })
     }
+}
+
+/// A short 440 Hz beep at the start of every second, so audio playback and
+/// its delay can be checked against the pattern (which flashes on the
+/// second, too).
+fn spawn_beeps(sink: FrameSink, stop: Arc<AtomicBool>) -> Result<(), String> {
+    let mut encoder = hopper_audio::Encoder::new(hopper_audio::SAMPLE_RATE, 2)?;
+    std::thread::Builder::new()
+        .name("test-beep".into())
+        .spawn(move || {
+            let chunk = hopper_audio::FRAME;
+            let rate = hopper_audio::SAMPLE_RATE as usize;
+            let start = Instant::now();
+            let mut sample = 0usize;
+            let mut pcm = Vec::with_capacity(chunk * 2);
+            while !stop.load(Ordering::Acquire) {
+                pcm.clear();
+                for i in sample..sample + chunk {
+                    let in_second = i % rate;
+                    let v = if in_second < rate * 15 / 100 {
+                        let t = i as f32 / rate as f32;
+                        0.25 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                    } else {
+                        0.0
+                    };
+                    pcm.extend([v, v]);
+                }
+                let captured = clock::now_us();
+                let mut open = true;
+                encoder.push(&pcm, |p| open &= sink.send_audio(p, captured));
+                if !open {
+                    break;
+                }
+                sample += chunk;
+                let due = start + Duration::from_secs_f64(sample as f64 / rate as f64);
+                if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(wait);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Draws frame `n` into an I420 buffer: eight sliding colour bars, a white

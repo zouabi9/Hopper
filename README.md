@@ -6,7 +6,7 @@ Hopper is a background **host** on each computer plus a desktop **client** that 
 
 ## Status
 
-M1 (video stream). `hopper-host` streams a Windows or Mac screen, and the `hopper` client shows it with a stats overlay. See [docs/m1-streaming.md](docs/m1-streaming.md) to try it. M2 adds keyboard, mouse and clipboard sharing ([docs/m2-input.md](docs/m2-input.md)). The spec and build plan are in [docs/plan.md](docs/plan.md).
+M1 (video stream). `hopper-host` streams a Windows or Mac screen, and the `hopper` client shows it with a stats overlay. See [docs/m1-streaming.md](docs/m1-streaming.md) to try it. M2 adds keyboard, mouse, clipboard and sound ([docs/m2-input.md](docs/m2-input.md)). The spec and build plan are in [docs/plan.md](docs/plan.md).
 
 The client app (machine list, remote wake, settings, sessions) runs with `cargo run --release -p hopper-client` (add `-- --demo` for sample data). See [docs/client-gui.md](docs/client-gui.md).
 
@@ -52,6 +52,7 @@ hopper/
   crates/
     hopper-proto/    # wire messages shared by host and client, Annex B helpers
     hopper-stream/   # QUIC session transport: control stream, video datagrams, loss recovery
+    hopper-audio/    # Opus (pure Rust) encode/decode, resampling, playout buffer
     hopper-host/     # capture, encode, input injection, service, wake relay
       examples/m0_capture.rs   # M0 spike
     hopper-client/   # `hopper` app: egui UI (machines, wake, settings), decode, render, stats
@@ -59,7 +60,7 @@ hopper/
     plan.md          # spec and build plan
     m0-spike.md      # how to run M0 and where to record results
     m1-streaming.md  # M1 streaming and how to test it
-    m2-input.md      # M2 keyboard, mouse and clipboard
+    m2-input.md      # M2 keyboard, mouse, clipboard and sound
     client-gui.md    # the client app and why egui
 ```
 

@@ -25,8 +25,17 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// changed on screen are not delivered.
 pub type FrameHandler = Box<dyn Fn(&CVImageBuffer, CMTime) + Send + Sync>;
 
+/// Called on the capture queue with interleaved f32 PCM: (samples, rate,
+/// channels).
+pub type AudioHandler = Box<dyn Fn(&[f32], u32, usize) + Send + Sync>;
+
+/// What ScreenCaptureKit is asked to deliver; it resamples for us.
+pub const AUDIO_RATE: u32 = 48_000;
+pub const AUDIO_CHANNELS: usize = 2;
+
 pub struct OutputIvars {
     on_frame: FrameHandler,
+    on_audio: Option<AudioHandler>,
 }
 
 define_class!(
@@ -46,6 +55,12 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
+            if kind == SCStreamOutputType::Audio {
+                if let Some(on_audio) = &self.ivars().on_audio {
+                    deliver_audio(sample, on_audio);
+                }
+                return;
+            }
             if kind != SCStreamOutputType::Screen {
                 return;
             }
@@ -60,10 +75,41 @@ define_class!(
 );
 
 impl StreamOutput {
-    fn new(on_frame: FrameHandler) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { on_frame });
+    fn new(on_frame: FrameHandler, on_audio: Option<AudioHandler>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { on_frame, on_audio });
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// ScreenCaptureKit delivers audio as non-interleaved (planar) Float32 at
+/// the configured rate; interleave it for the encoder.
+fn deliver_audio(sample: &CMSampleBuffer, on_audio: &AudioHandler) {
+    let frames = unsafe { sample.num_samples() }.max(0) as usize;
+    let Some(block) = (unsafe { sample.data_buffer() }) else {
+        return;
+    };
+    let len = unsafe { block.data_length() };
+    if frames == 0 || len % (frames * 4) != 0 {
+        return;
+    }
+    let channels = len / (frames * 4);
+    if channels == 0 {
+        return;
+    }
+    let mut planar = vec![0f32; frames * channels];
+    let status = unsafe {
+        block.copy_data_bytes(0, len, std::ptr::NonNull::from(&mut planar[..]).cast())
+    };
+    if status != 0 {
+        return;
+    }
+    let mut interleaved = Vec::with_capacity(planar.len());
+    for f in 0..frames {
+        for c in 0..channels {
+            interleaved.push(planar[c * frames + f]);
+        }
+    }
+    on_audio(&interleaved, AUDIO_RATE, channels);
 }
 
 /// Moves Objective-C objects out of completion handlers. The objects are
@@ -150,7 +196,7 @@ impl Display {
         show_cursor: bool,
         on_frame: FrameHandler,
     ) -> Result<Capture, Error> {
-        self.start_scaled(self.width, self.height, fps, show_cursor, on_frame)
+        self.start_scaled(self.width, self.height, fps, show_cursor, on_frame, None)
     }
 
     /// Like [`start`](Self::start), with ScreenCaptureKit scaling frames to
@@ -162,8 +208,19 @@ impl Display {
         fps: u32,
         show_cursor: bool,
         on_frame: FrameHandler,
+        on_audio: Option<AudioHandler>,
     ) -> Result<Capture, Error> {
         let config = unsafe { SCStreamConfiguration::new() };
+        let audio = on_audio.is_some();
+        if audio {
+            unsafe {
+                config.setCapturesAudio(true);
+                config.setSampleRate(AUDIO_RATE as _);
+                config.setChannelCount(AUDIO_CHANNELS as _);
+                // The Hopper app may be playing another machine's sound.
+                config.setExcludesCurrentProcessAudio(true);
+            }
+        }
         unsafe {
             config.setWidth(width as usize);
             config.setHeight(height as usize);
@@ -184,7 +241,7 @@ impl Display {
                 None,
             )
         };
-        let output = StreamOutput::new(on_frame);
+        let output = StreamOutput::new(on_frame, on_audio);
         let queue = DispatchQueue::new("hopper.capture", None);
         unsafe {
             stream.addStreamOutput_type_sampleHandlerQueue_error(
@@ -194,6 +251,17 @@ impl Display {
             )
         }
         .map_err(|e| format!("addStreamOutput failed: {}", e.localizedDescription()))?;
+        let audio_queue = DispatchQueue::new("hopper.capture.audio", None);
+        if audio {
+            unsafe {
+                stream.addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Audio,
+                    Some(&audio_queue),
+                )
+            }
+            .map_err(|e| format!("adding audio output failed: {}", e.localizedDescription()))?;
+        }
 
         wait_for(|handler| unsafe { stream.startCaptureWithCompletionHandler(Some(handler)) })
             .map_err(|e| format!("startCapture failed: {e}"))?;
@@ -201,6 +269,7 @@ impl Display {
             stream,
             _output: output,
             _queue: queue,
+            _audio_queue: audio_queue,
             running: true,
         })
     }
@@ -226,6 +295,7 @@ pub struct Capture {
     stream: Retained<SCStream>,
     _output: Retained<StreamOutput>,
     _queue: DispatchRetained<DispatchQueue>,
+    _audio_queue: DispatchRetained<DispatchQueue>,
     running: bool,
 }
 
