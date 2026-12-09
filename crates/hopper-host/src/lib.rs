@@ -4,9 +4,10 @@
 
 /// Moved to `hopper-proto` so the client can use it too.
 pub use hopper_proto::annexb;
+pub mod clipboard;
 pub mod convert;
-pub mod service;
 pub mod input;
+pub mod service;
 pub mod session;
 pub mod stats;
 

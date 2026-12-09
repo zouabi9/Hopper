@@ -94,7 +94,7 @@ impl HopperApp {
             relay_asked: None,
             wakes: HashMap::new(),
             video: None,
-            view: VideoView::new(true, true),
+            view: VideoView::new(&Settings::default()),
             connect_arg: connect,
             host: None,
             quitting: false,
@@ -515,7 +515,7 @@ impl HopperApp {
         os: Option<OsKind>,
         addr: std::net::SocketAddr,
     ) {
-        self.view = VideoView::new(self.settings.show_stats, self.settings.swap_cmd_ctrl);
+        self.view = VideoView::new(&self.settings);
         self.video = Some(VideoSession::start(
             ctx.clone(),
             id,
@@ -625,6 +625,10 @@ impl HopperApp {
                      Keys are sent by position, so the host's keyboard layout decides the characters.",
                 )
                 .color(ui.visuals().weak_text_color()),
+            );
+            ui.checkbox(
+                &mut self.settings.share_clipboard,
+                "Share the clipboard (text) with the machine you're controlling",
             );
 
             section(ui, "Machines list");

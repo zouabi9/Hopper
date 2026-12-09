@@ -8,12 +8,26 @@ use std::time::Duration;
 
 use hopper_proto::{InputEvent, MouseButton};
 use hopper_stream::host::{
-    self, AllowAll, Authorize, FrameSink, Input, Source, Started, VideoFrame,
+    self, AllowAll, Authorize, Clipboard, FrameSink, Input, Source, Started, VideoFrame,
 };
 use hopper_stream::{Codec, Error, Hello, client, clock, quic};
 
 /// Input the host received, across all test sessions (only one test sends any).
 static INPUT_LOG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One clipboard shared by every test session; only the clipboard test
+/// changes it.
+static CLIPBOARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+struct TestClipboard;
+impl Clipboard for TestClipboard {
+    fn get(&mut self) -> Option<String> {
+        CLIPBOARD.lock().unwrap().clone()
+    }
+    fn set(&mut self, text: &str) {
+        *CLIPBOARD.lock().unwrap() = Some(text.to_string());
+    }
+}
 
 /// Logs only sessions that sent input, so other tests' sessions ending
 /// don't interleave their release calls.
@@ -80,6 +94,7 @@ impl Source for Numbers {
             encoder: "numbers".into(),
             guard: Box::new(Stop(stop)),
             input: Some(Box::<LogInput>::default()),
+            clipboard: Some(Box::new(TestClipboard)),
         })
     }
 }
@@ -243,4 +258,36 @@ async fn input_reaches_the_host_in_order_and_is_released_at_the_end() {
         Some("release_all"),
         "keys are released when the session ends"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clipboard_syncs_both_ways_without_echo() {
+    *CLIPBOARD.lock().unwrap() = Some("on the host before".into());
+    let addr = start_host(Arc::new(AllowAll));
+    let (session, _frames) = client::connect(addr, hello()).await.unwrap();
+
+    // Client -> host.
+    session.send_clipboard("from the client".into());
+    for _ in 0..100 {
+        if CLIPBOARD.lock().unwrap().as_deref() == Some("from the client") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(CLIPBOARD.lock().unwrap().as_deref(), Some("from the client"));
+
+    // Host -> client, and neither the old host text nor the client's own
+    // text comes back.
+    *CLIPBOARD.lock().unwrap() = Some("copied on the host".into());
+    let mut got = None;
+    for _ in 0..100 {
+        got = session.take_clipboard();
+        if got.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(got.as_deref(), Some("copied on the host"));
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(session.take_clipboard(), None, "no repeats");
 }

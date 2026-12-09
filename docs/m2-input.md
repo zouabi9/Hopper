@@ -1,6 +1,6 @@
-# M2: keyboard and mouse
+# M2: keyboard, mouse and clipboard
 
-The client's keyboard and mouse now control the host while a session is open.
+The client's keyboard and mouse now control the host while a session is open, and copied text moves between the two machines.
 
 ## How it works
 
@@ -16,6 +16,15 @@ Host side:
 | --- | --- | --- |
 | Windows | `SendInput`, scan codes, absolute mouse on the primary monitor | Can't reach windows of programs running as administrator (unless `hopper-host` is), UAC prompts or the lock screen. Ctrl+Alt+Del can't be injected at all. |
 | macOS | `CGEvent` posted at the HID level | Needs **Accessibility** permission for the app running `hopper-host` (e.g. Terminal). Without it the session is view-only and the host log says so. |
+
+## Clipboard
+
+Text only, both ways, up to 1 MB (Settings → Keyboard and mouse → Share the clipboard, on by default).
+
+- **Mac → PC**: what you copied on the Mac is sent when the session starts, whenever the Hopper window comes back to the front, and right before ⌘V into the PC.
+- **PC → Mac**: the host checks its clipboard twice a second; new text lands on the Mac's clipboard straight away.
+- Nothing echoes back, and the PC's old clipboard isn't pushed onto the Mac when you connect.
+- Line endings are converted (`\r\n` on Windows, `\n` on macOS).
 
 ## In the session window
 
@@ -33,7 +42,8 @@ Known limits: ⌘Tab, ⌘Space and Cmd+Q on the Mac client are taken by macOS (u
    - The PC cursor follows the Mac's pointer inside the picture; click, double-click, right-click and drag a window.
    - Scroll a long page with the trackpad, both directions, and sideways.
    - Open Notepad and type; try Shift, Backspace, arrows, Home/End.
-   - ⌘A, ⌘C, ⌘V in Notepad act as Ctrl+A/C/V. (Clipboard sync between the machines is next; this copies and pastes within the PC.)
+   - ⌘A, ⌘C, ⌘V in Notepad act as Ctrl+A/C/V.
+   - Copy a sentence in a Mac app, click back into Hopper, ⌘V in Notepad: it pastes. Copy text in Notepad, then ⌘V in a Mac app: it pastes there too.
    - **Keys → Start menu** opens the Start menu; **Keys → Switch window** switches.
    - Hold a key, then ⌘Tab away on the Mac: the key stops repeating on the PC.
    - Turn **Control** off: the PC ignores the Mac's keyboard and mouse.

@@ -13,6 +13,7 @@ default = ["software"]
 software = ["dep:openh264"]
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 hopper-proto.workspace = true
 hopper-stream.workspace = true
 hopper-tailscale = { path = "../hopper-tailscale" }

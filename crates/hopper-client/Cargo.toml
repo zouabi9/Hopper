@@ -17,6 +17,7 @@ default = ["software"]
 software = ["dep:openh264", "hopper-host/software"]
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 hopper-proto.workspace = true
 hopper-stream.workspace = true
 # The app hosts too: Settings › "Let other machines control this one", or `hopper --host`.
