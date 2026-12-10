@@ -31,10 +31,16 @@ pub fn ensure_permission() -> bool {
         return true;
     }
     CGRequestPostEventAccess();
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "hopper".into());
     log::warn!(
         "this Mac hasn't allowed Hopper to control the keyboard and mouse, so the session is \
-         view-only. On the host, open System Settings > Privacy & Security > Accessibility, allow \
-         the app that runs hopper-host (e.g. Terminal), then reconnect."
+         view-only. On the host, open System Settings > Privacy & Security > Accessibility and \
+         allow {exe}, or the app that started it if it was launched from a terminal (Terminal, \
+         the Claude app, ...), then reconnect. Run it from a LaunchAgent \
+         (crates/hopper-client/contrib/dev.hopper.host.plist) so the permission belongs to Hopper \
+         itself."
     );
     false
 }

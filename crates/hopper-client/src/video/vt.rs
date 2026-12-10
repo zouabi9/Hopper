@@ -294,3 +294,88 @@ unsafe fn copy_bgra(image: &CVImageBuffer) -> Picture {
         data,
     }
 }
+
+/// Diagnostic: decodes a raw H.264 file (e.g. the host's `m0_capture.h264`)
+/// with both VideoToolbox and OpenH264 and compares the pictures. Run on a
+/// Mac with `HOPPER_H264=path cargo test -p hopper-client --release
+/// compare_decoders -- --ignored --nocapture`.
+#[cfg(all(test, feature = "software"))]
+mod compare {
+    use super::*;
+
+    /// Splits an Annex B H.264 stream into access units.
+    fn access_units(data: &[u8]) -> Vec<Vec<u8>> {
+        let mut aus: Vec<Vec<u8>> = Vec::new();
+        let mut has_vcl = false;
+        for n in annexb::annexb_nals(data) {
+            let Some(t) = annexb::nal_type(NalCodec::H264, n) else { continue };
+            let vcl = matches!(t, 1 | 5);
+            let first_slice = vcl && n.get(1).is_some_and(|b| b & 0x80 != 0);
+            if aus.is_empty() || (has_vcl && (matches!(t, 6..=9) || first_slice)) {
+                aus.push(Vec::new());
+                has_vcl = false;
+            }
+            has_vcl |= vcl;
+            let au = aus.last_mut().expect("pushed");
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(n);
+        }
+        aus
+    }
+
+    fn psnr(a: &[u8], b: &[u8]) -> f64 {
+        let mse = a.iter().zip(b).map(|(x, y)| (*x as f64 - *y as f64).powi(2)).sum::<f64>()
+            / a.len() as f64;
+        if mse == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / mse).log10() }
+    }
+
+    #[test]
+    #[ignore]
+    fn compare_decoders() {
+        let path = std::env::var("HOPPER_H264").expect("set HOPPER_H264");
+        let data = std::fs::read(&path).expect("read file");
+        let aus = access_units(&data);
+        let mut vt = VtDecoder::new(Codec::H264);
+        let mut sw = super::super::decode::Software::new().unwrap();
+        let (mut both, mut vt_err, mut sw_err, mut sum, mut worst) = (0, 0, 0, 0.0, 99.0f64);
+        let mut mean = ([0f64; 3], [0f64; 3]);
+        for (i, au) in aus.iter().enumerate() {
+            let a = vt.decode(au);
+            let b = sw.decode(au);
+            if let Err(e) = &a { vt_err += 1; eprintln!("frame {i}: VideoToolbox: {e}"); }
+            if let Err(e) = &b { sw_err += 1; eprintln!("frame {i}: OpenH264: {e}"); }
+            let (Ok(Some(a)), Ok(Some(b))) = (a, b) else { continue };
+            // VT gives BGRA with padded rows; OpenH264 path gives packed RGBA.
+            let (w, h) = (b.width as usize, b.height as usize);
+            let mut a_rgb = Vec::with_capacity(w * h * 3);
+            let mut b_rgb = Vec::with_capacity(w * h * 3);
+            for y in 0..h {
+                for x in 0..w {
+                    let p = &a.data[y * a.stride + x * 4..][..4];
+                    a_rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+                    let q = &b.data[(y * w + x) * 4..][..4];
+                    b_rgb.extend_from_slice(&q[..3]);
+                }
+            }
+            let p = psnr(&a_rgb, &b_rgb);
+            if p < 35.0 { eprintln!("frame {i}: PSNR {p:.1} dB"); }
+            sum += p;
+            worst = worst.min(p);
+            both += 1;
+            for c in 0..3 {
+                mean.0[c] += a_rgb.iter().skip(c).step_by(3).map(|v| *v as f64).sum::<f64>() / (w * h) as f64;
+                mean.1[c] += b_rgb.iter().skip(c).step_by(3).map(|v| *v as f64).sum::<f64>() / (w * h) as f64;
+            }
+        }
+        let n = both.max(1) as f64;
+        eprintln!(
+            "{} access units; {both} decoded by both; errors: VideoToolbox {vt_err}, OpenH264 {sw_err}",
+            aus.len()
+        );
+        eprintln!("PSNR VideoToolbox vs OpenH264: average {:.1} dB, worst {worst:.1} dB", sum / n);
+        eprintln!(
+            "mean RGB: VideoToolbox {:.0}/{:.0}/{:.0}, OpenH264 (BT.709) {:.0}/{:.0}/{:.0}",
+            mean.0[0] / n, mean.0[1] / n, mean.0[2] / n, mean.1[0] / n, mean.1[1] / n, mean.1[2] / n
+        );
+    }
+}

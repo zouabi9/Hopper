@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Headless Hopper host for an always-on Mac (the Mac mini). Runs `hopper --host`
+  at login and restarts it if it exits. Install:
+
+    sed -e "s|__EXE__|$HOME/Downloads/Hopper/target/release/hopper|" -e "s|__HOME__|$HOME|g" \
+      crates/hopper-client/contrib/dev.hopper.host.plist > ~/Library/LaunchAgents/dev.hopper.host.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.hopper.host.plist
+
+  Started by launchd, macOS asks about permissions for the `hopper` binary
+  itself: allow it under System Settings > Privacy & Security > Screen &
+  System Audio Recording and > Accessibility, then
+  `launchctl kickstart -k gui/$(id -u)/dev.hopper.host`.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.hopper.host</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__EXE__</string>
+        <string>--host</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/hopper-host.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/hopper-host.log</string>
+</dict>
+</plist>
