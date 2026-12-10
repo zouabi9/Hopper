@@ -16,10 +16,15 @@ use objc2_core_media::{
     CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMTimeInvalid, kCMVideoCodecType_H264,
     kCMVideoCodecType_HEVC,
 };
-use objc2_core_video::CVImageBuffer;
+use objc2_core_video::{
+    CVImageBuffer, kCVImageBufferColorPrimaries_ITU_R_709_2,
+    kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+};
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
+    kVTCompressionPropertyKey_ColorPrimaries, kVTCompressionPropertyKey_TransferFunction,
+    kVTCompressionPropertyKey_YCbCrMatrix,
     kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
     kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
@@ -195,7 +200,24 @@ impl VtEncoder {
                 &CFNumber::new_i32(cfg.bitrate_bps as i32),
             )?;
             // Nice to have; a failure here is reported but not fatal.
-            let optional: [(&'static str, &CFString, CFRetained<CFType>); 4] = [
+            let optional: [(&'static str, &CFString, CFRetained<CFType>); 7] = [
+                // Tag the stream BT.709 (limited range comes from the `420v`
+                // input) so decoders don't fall back to guessing BT.601.
+                (
+                    "ColorPrimaries",
+                    kVTCompressionPropertyKey_ColorPrimaries,
+                    CFRetained::from(kCVImageBufferColorPrimaries_ITU_R_709_2 as &CFType),
+                ),
+                (
+                    "TransferFunction",
+                    kVTCompressionPropertyKey_TransferFunction,
+                    CFRetained::from(kCVImageBufferTransferFunction_ITU_R_709_2 as &CFType),
+                ),
+                (
+                    "YCbCrMatrix",
+                    kVTCompressionPropertyKey_YCbCrMatrix,
+                    CFRetained::from(kCVImageBufferYCbCrMatrix_ITU_R_709_2 as &CFType),
+                ),
                 (
                     "AllowFrameReordering",
                     kVTCompressionPropertyKey_AllowFrameReordering,

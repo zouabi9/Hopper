@@ -63,6 +63,8 @@ impl Primary {
                     let mut reader = BufReader::new(&conn);
                     if reader.read_line(&mut line).is_ok() && line.trim() == SHOW {
                         let _ = (&conn).write_all(b"ok\n");
+                        // Queue the request before waking the app, so it
+                        // finds it when it looks.
                         if tx.send(()).is_err() {
                             break;
                         }
@@ -84,13 +86,13 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let first = super::claim_on(port).expect("first claims");
-        let shown = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let s = shown.clone();
+        let (woke_tx, woke) = std::sync::mpsc::channel();
         let rx = first.serve(move || {
-            s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = woke_tx.send(());
         });
         assert!(super::claim_on(port).is_none(), "second defers to the first");
-        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert_eq!(shown.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The app is woken, and then finds the request waiting.
+        woke.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(rx.try_iter().count(), 1);
     }
 }

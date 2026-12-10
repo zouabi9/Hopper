@@ -225,6 +225,12 @@ impl Display {
             config.setWidth(width as usize);
             config.setHeight(height as usize);
             config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+            // Pin the colours: convert from whatever the display uses (a TV's
+            // own profile, P3, ...) to sRGB, and to YCbCr with the BT.709
+            // matrix, which is what the encoder tags and every Hopper client
+            // decodes with.
+            config.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
+            config.setColorMatrix(objc2_core_graphics::kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
             config.setMinimumFrameInterval(CMTime::new(1, fps as i32));
             config.setShowsCursor(show_cursor);
             // Small queue: we want the newest frame, not a backlog. One more
