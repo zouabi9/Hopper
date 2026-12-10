@@ -124,7 +124,7 @@ pub fn yuv420_to_rgba_bt709(
             let yrow = &y[row * ys..][..w];
             let urow = &u[(row / 2) * us..][..w.div_ceil(2)];
             let vrow = &v[(row / 2) * vs..][..w.div_ceil(2)];
-            for (col, px) in orow.chunks_exact_mut(4).enumerate() {
+            for (col, px) in orow.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let c = CY * (yrow[col] as i32 - 16);
                 let d = urow[col / 2] as i32 - 128;
                 let e = vrow[col / 2] as i32 - 128;
